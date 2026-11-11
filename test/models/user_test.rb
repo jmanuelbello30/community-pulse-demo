@@ -185,6 +185,110 @@ class UserTest < ActiveSupport::TestCase
     end
   end
 
+  # One scenario per history association. The user under test owns exactly one
+  # kind of record, so each rejection is attributable to that association.
+  def create_history_for(user, association)
+    author = create_user(building: user.building)
+
+    case association
+    when :complaints then create_complaint(user: user)
+    when :complaint_supports then create_complaint_support(complaint: create_complaint(user: author), user: user)
+    when :hidden_complaints
+      create_complaint(user: author, hidden_by: user, hidden_at: Time.current)
+    when :status_changes_made
+      create_status_change(complaint: create_complaint(user: author), changed_by: user)
+    when :moderation_incidents then create_moderation_incident(user: user)
+    when :user_sanctions then create_user_sanction(user: user)
+    when :sanctions_created then create_user_sanction(user: author, created_by: user)
+    when :sanctions_lifted then create_user_sanction(user: author, lifted_by: user, lifted_at: Time.current)
+    when :usage_events then create_usage_event(user: user)
+    else raise ArgumentError, "unknown association #{association}"
+    end
+  end
+
+  %i[
+    complaints complaint_supports hidden_complaints status_changes_made moderation_incidents
+    user_sanctions sanctions_created sanctions_lifted usage_events
+  ].each do |association|
+    test "cannot be destroyed while it has #{association} and keeps its auth tokens" do
+      user = create_user(building: @building_one)
+      token = create_auth_token(user: user)
+      create_history_for(user, association)
+
+      assert_no_difference [ "User.count", "AuthToken.count" ] do
+        assert_not user.destroy
+      end
+      assert user.errors.of_kind?(:base, :"restrict_dependent_destroy.has_many")
+      assert_includes user.errors[:base].first, association.to_s.humanize(capitalize: false)
+      assert AuthToken.exists?(token.id)
+      assert User.exists?(user.id)
+    end
+  end
+
+  test "can be destroyed without history and destroys its auth tokens" do
+    user = create_user(building: @building_one)
+    create_auth_token(user: user)
+
+    assert_difference [ "User.count", "AuthToken.count" ], -1 do
+      assert user.destroy
+    end
+  end
+
+  test "has history associations" do
+    author = create_user(building: @building_one)
+    complaint = create_complaint(user: @resident_one)
+    other = create_complaint(user: author, hidden_by: @admin_one, hidden_at: Time.current)
+    support = create_complaint_support(complaint: complaint, user: author)
+    change = create_status_change(complaint: complaint, changed_by: @admin_one)
+    incident = create_moderation_incident(user: @resident_one)
+    sanction = create_user_sanction(user: @resident_one, created_by: @admin_one, lifted_by: @admin_one, lifted_at: Time.current)
+    event = create_usage_event(user: @resident_one)
+
+    assert_includes @resident_one.complaints, complaint
+    assert_includes author.complaint_supports, support
+    assert_includes @admin_one.hidden_complaints, other
+    assert_includes @admin_one.status_changes_made, change
+    assert_includes @resident_one.moderation_incidents, incident
+    assert_includes @resident_one.user_sanctions, sanction
+    assert_includes @admin_one.sanctions_created, sanction
+    assert_includes @admin_one.sanctions_lifted, sanction
+    assert_includes @resident_one.usage_events, event
+  end
+
+  test "building_id cannot be reassigned after creation" do
+    assert_includes User.readonly_attributes, "building_id"
+
+    assert_raises(ActiveRecord::ReadonlyAttributeError) { @resident_one.building_id = @building_two.id }
+    assert_raises(ActiveRecord::ReadonlyAttributeError) { @resident_one.building = @building_two }
+    assert_raises(ActiveRecord::ReadonlyAttributeError) { @resident_one.update(building_id: @building_two.id) }
+    assert_raises(ActiveRecord::ActiveRecordError) { @resident_one.update_column(:building_id, @building_two.id) }
+    assert_raises(ActiveRecord::ActiveRecordError) { @resident_one.update_columns(building_id: @building_two.id) }
+  end
+
+  test "the persisted community stays the same after a rejected change" do
+    user = User.find(@resident_one.id)
+
+    assert_raises(ActiveRecord::ReadonlyAttributeError) { user.update(name: "Renamed", building_id: @building_two.id) }
+
+    assert_equal @building_one.id, User.where(id: @resident_one.id).pick(:building_id)
+    assert_equal "Ana Residente", User.find(@resident_one.id).name
+  end
+
+  test "building_id can still be set while creating the user" do
+    user = build_user(building: @building_two)
+    user.save!
+
+    assert_equal @building_two.id, user.reload.building_id
+  end
+
+  test "other attributes can still be updated" do
+    @resident_one.update!(name: "Ana Maria", unit: "102")
+
+    assert_equal "Ana Maria", @resident_one.reload.name
+    assert_equal "102", @resident_one.unit
+    assert_equal @building_one, @resident_one.building
+  end
+
   test "database rejects NULL name, email and password digest" do
     %i[name email password_digest].each do |column|
       attrs = { building_id: @building_one.id, name: "N", email: "n@example.com", password_digest: "x" }

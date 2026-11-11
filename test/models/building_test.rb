@@ -36,6 +36,37 @@ class BuildingTest < ActiveSupport::TestCase
     assert_not_includes @building.users, other_resident
   end
 
+  test "history associations restrict deletion" do
+    %i[users complaints moderation_incidents user_sanctions usage_events].each do |name|
+      reflection = Building.reflect_on_association(name)
+
+      assert_equal :has_many, reflection.macro, "#{name} should be a has_many"
+      assert_equal :restrict_with_error, reflection.options[:dependent], "#{name} should restrict deletion"
+    end
+  end
+
+  test "has many complaints, moderation incidents, sanctions and usage events" do
+    resident = create_user(building: @building)
+    complaint = create_complaint(user: resident)
+    incident = create_moderation_incident(user: resident)
+    sanction = create_user_sanction(user: resident)
+    event = create_usage_event(user: resident)
+
+    assert_includes @building.complaints, complaint
+    assert_includes @building.moderation_incidents, incident
+    assert_includes @building.user_sanctions, sanction
+    assert_includes @building.usage_events, event
+  end
+
+  test "cannot be destroyed while it has history" do
+    resident = create_user(building: @building)
+    create_complaint(user: resident)
+
+    assert_no_difference [ "Building.count", "Complaint.count", "User.count" ] do
+      assert_not @building.destroy
+    end
+  end
+
   test "cannot be destroyed while it has users" do
     create_user(building: @building)
 

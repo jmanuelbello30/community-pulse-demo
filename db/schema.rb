@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_06_222858) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_11_120006) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -40,6 +40,98 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_06_222858) do
     t.index ["slug"], name: "index_categories_on_slug", unique: true
   end
 
+  create_table "complaint_supports", force: :cascade do |t|
+    t.bigint "complaint_id", null: false
+    t.bigint "user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["complaint_id", "user_id"], name: "index_complaint_supports_on_complaint_id_and_user_id", unique: true
+    t.index ["user_id"], name: "index_complaint_supports_on_user_id"
+  end
+
+  create_table "complaints", force: :cascade do |t|
+    t.bigint "building_id", null: false
+    t.bigint "user_id", null: false
+    t.bigint "category_id", null: false
+    t.string "title", null: false
+    t.text "description", null: false
+    t.boolean "anonymous", default: false, null: false
+    t.integer "status", default: 0, null: false
+    t.integer "supports_count", default: 0, null: false
+    t.datetime "resolved_at"
+    t.datetime "hidden_at"
+    t.bigint "hidden_by_id"
+    t.string "hidden_reason"
+    t.tsvector "search_vector"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["building_id", "category_id"], name: "index_complaints_on_building_id_and_category_id"
+    t.index ["building_id", "created_at"], name: "index_complaints_on_building_id_and_created_at"
+    t.index ["building_id", "status"], name: "index_complaints_on_building_id_and_status"
+    t.index ["category_id"], name: "index_complaints_on_category_id"
+    t.index ["hidden_by_id"], name: "index_complaints_on_hidden_by_id"
+    t.index ["search_vector"], name: "index_complaints_on_search_vector", using: :gin
+    t.index ["user_id"], name: "index_complaints_on_user_id"
+    t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3])", name: "complaints_status_check"
+    t.check_constraint "supports_count >= 0", name: "complaints_supports_count_check"
+  end
+
+  create_table "moderation_incidents", force: :cascade do |t|
+    t.bigint "building_id", null: false
+    t.bigint "user_id", null: false
+    t.string "context", null: false
+    t.string "flagged_terms", default: [], null: false, array: true
+    t.text "content"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["building_id"], name: "index_moderation_incidents_on_building_id"
+    t.index ["user_id"], name: "index_moderation_incidents_on_user_id"
+  end
+
+  create_table "status_changes", force: :cascade do |t|
+    t.bigint "complaint_id", null: false
+    t.bigint "changed_by_id", null: false
+    t.integer "from_status", null: false
+    t.integer "to_status", null: false
+    t.text "note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["changed_by_id"], name: "index_status_changes_on_changed_by_id"
+    t.index ["complaint_id"], name: "index_status_changes_on_complaint_id"
+    t.check_constraint "from_status = ANY (ARRAY[0, 1, 2, 3])", name: "status_changes_from_status_check"
+    t.check_constraint "to_status = ANY (ARRAY[0, 1, 2, 3])", name: "status_changes_to_status_check"
+  end
+
+  create_table "usage_events", force: :cascade do |t|
+    t.bigint "building_id", null: false
+    t.bigint "user_id", null: false
+    t.string "event_type", null: false
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["building_id"], name: "index_usage_events_on_building_id"
+    t.index ["user_id"], name: "index_usage_events_on_user_id"
+    t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "usage_events_metadata_object_check"
+  end
+
+  create_table "user_sanctions", force: :cascade do |t|
+    t.bigint "building_id", null: false
+    t.bigint "user_id", null: false
+    t.datetime "starts_at", null: false
+    t.datetime "ends_at", null: false
+    t.string "reason", null: false
+    t.bigint "created_by_id"
+    t.bigint "lifted_by_id"
+    t.datetime "lifted_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["building_id"], name: "index_user_sanctions_on_building_id"
+    t.index ["created_by_id"], name: "index_user_sanctions_on_created_by_id"
+    t.index ["lifted_by_id"], name: "index_user_sanctions_on_lifted_by_id"
+    t.index ["user_id"], name: "index_user_sanctions_on_user_id"
+    t.check_constraint "ends_at > starts_at", name: "user_sanctions_period_check"
+  end
+
   create_table "users", force: :cascade do |t|
     t.bigint "building_id", null: false
     t.string "name", null: false
@@ -55,5 +147,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_06_222858) do
   end
 
   add_foreign_key "auth_tokens", "users"
+  add_foreign_key "complaint_supports", "complaints"
+  add_foreign_key "complaint_supports", "users"
+  add_foreign_key "complaints", "buildings"
+  add_foreign_key "complaints", "categories"
+  add_foreign_key "complaints", "users"
+  add_foreign_key "complaints", "users", column: "hidden_by_id"
+  add_foreign_key "moderation_incidents", "buildings"
+  add_foreign_key "moderation_incidents", "users"
+  add_foreign_key "status_changes", "complaints"
+  add_foreign_key "status_changes", "users", column: "changed_by_id"
+  add_foreign_key "usage_events", "buildings"
+  add_foreign_key "usage_events", "users"
+  add_foreign_key "user_sanctions", "buildings"
+  add_foreign_key "user_sanctions", "users"
+  add_foreign_key "user_sanctions", "users", column: "created_by_id"
+  add_foreign_key "user_sanctions", "users", column: "lifted_by_id"
   add_foreign_key "users", "buildings"
 end

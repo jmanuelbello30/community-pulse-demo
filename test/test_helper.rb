@@ -35,6 +35,56 @@ module ActiveSupport
       }.merge(attrs))
     end
 
+    # The building defaults to the author's community.
+    def create_complaint(user:, category: create_category, **attrs)
+      Complaint.create!({
+        building: user.building,
+        user: user,
+        category: category,
+        title: "Broken elevator",
+        description: "The elevator has been out of service for two days."
+      }.merge(attrs))
+    end
+
+    def create_complaint_support(complaint:, user:)
+      ComplaintSupport.create!(complaint: complaint, user: user)
+    end
+
+    def create_status_change(complaint:, changed_by:, **attrs)
+      StatusChange.create!({
+        complaint: complaint,
+        changed_by: changed_by,
+        from_status: :new,
+        to_status: :in_review
+      }.merge(attrs))
+    end
+
+    def create_moderation_incident(user:, **attrs)
+      ModerationIncident.create!({
+        building: user.building,
+        user: user,
+        context: "complaint_description"
+      }.merge(attrs))
+    end
+
+    def create_user_sanction(user:, **attrs)
+      UserSanction.create!({
+        building: user.building,
+        user: user,
+        starts_at: Time.current,
+        ends_at: 7.days.from_now,
+        reason: "Repeated violations"
+      }.merge(attrs))
+    end
+
+    def create_usage_event(user:, **attrs)
+      UsageEvent.create!({
+        building: user.building,
+        user: user,
+        event_type: "complaint_created"
+      }.merge(attrs))
+    end
+
     # Asserts that the block violates a PostgreSQL constraint. The block runs
     # inside a savepoint so the test transaction stays usable afterwards.
     def assert_database_error(error_class = ActiveRecord::StatementInvalid, &block)

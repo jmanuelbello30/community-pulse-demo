@@ -21,6 +21,30 @@ class CategoryTest < ActiveSupport::TestCase
     assert_includes category.errors[:slug], "can't be blank"
   end
 
+  test "has many complaints" do
+    author = create_user(building: create_building)
+    complaint = create_complaint(user: author, category: @noise)
+
+    assert_includes @noise.complaints, complaint
+    assert_empty @maintenance.complaints
+  end
+
+  test "cannot be destroyed while it has complaints" do
+    author = create_user(building: create_building)
+    create_complaint(user: author, category: @noise)
+
+    assert_no_difference [ "Category.count", "Complaint.count" ] do
+      assert_not @noise.destroy
+    end
+    assert @noise.errors.of_kind?(:base, :"restrict_dependent_destroy.has_many")
+  end
+
+  test "can be destroyed without complaints" do
+    assert_difference -> { Category.count }, -1 do
+      assert @maintenance.destroy
+    end
+  end
+
   test "strips the name" do
     category = Category.create!(name: "  Common areas  ", slug: "common-areas")
 
