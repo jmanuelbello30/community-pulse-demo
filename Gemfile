@@ -51,6 +51,6 @@ end
 
 gem "bcrypt", "~> 3.1"
 
-gem "dotenv-rails", "~> 3.2", groups: [:development, :test]
+gem "dotenv-rails", "~> 3.2", groups: [ :development, :test ]
 
 gem "graphql", "~> 2.6"
