@@ -108,13 +108,14 @@ class UserSanctionTest < ActiveSupport::TestCase
   end
 
   test "database rejects an end that is not after the start" do
-    assert_database_error(ActiveRecord::CheckViolation) do
-      build_sanction(ends_at: @starts_at).save!(validate: false)
+    assert_no_difference -> { UserSanction.count } do
+      assert_database_error(ActiveRecord::CheckViolation) do
+        build_sanction(ends_at: @starts_at).save!(validate: false)
+      end
+      assert_database_error(ActiveRecord::CheckViolation) do
+        build_sanction(ends_at: @starts_at - 1.hour).save!(validate: false)
+      end
     end
-    assert_database_error(ActiveRecord::CheckViolation) do
-      build_sanction(ends_at: @starts_at - 1.hour).save!(validate: false)
-    end
-    assert_equal 0, UserSanction.count
   end
 
   test "database rejects missing building, user and actors" do

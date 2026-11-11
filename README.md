@@ -54,6 +54,32 @@ bin/bundler-audit
 
 RuboCop usa las reglas `rubocop-rails-omakase` definidas en `.rubocop.yml`.
 
+## Datos de demostración (seeds)
+
+```bash
+bin/rails db:seed           # carga categorías y datos de demostración
+bin/rails db:seed:replant   # CUIDADO: trunca todas las tablas del entorno actual y vuelve a sembrar
+```
+
+- Las **8 categorías globales** (agua, luz, ascensores, ruido, seguridad, áreas comunes, limpieza y otros) se crean en todos los entornos.
+- Los **datos de demostración** solo se crean en `development` y `test`: 2 comunidades, 11 usuarios y 40 reclamos con estados, anonimato, ocultamiento, apoyos e historial. Todos son ficticios.
+- Los seeds son idempotentes: repetir `bin/rails db:seed` no duplica ni borra registros, conserva los cambios manuales y solo reconcilia `supports_count` de los reclamos de demostración cuando difiere del número real de apoyos. Las categorías existentes conservan su nombre y sus keywords.
+- Los apoyos y el historial de un reclamo de demostración se crean junto con el reclamo; el primer apoyo automático y el contador sincronizado se implementarán en un incremento posterior.
+- Los seeds no crean tokens de sesión, sanciones, incidentes de moderación ni eventos de uso.
+
+### Credenciales ficticias (solo uso local)
+
+Datos inventados para demostración en bases de desarrollo y test. No son credenciales reales y no deben usarse fuera de un entorno local.
+
+| Comunidad | Rol | Email |
+|---|---|---|
+| Condominio Torres del Sol (demo) | Administrador | `marcos.vidal@demo.example` |
+| Condominio Torres del Sol (demo) | Residentes | `ana.morales@demo.example`, `bruno.salazar@demo.example`, `camila.rojas@demo.example`, `diego.fuentes@demo.example`, `elena.paredes@demo.example` |
+| Condominio Vista Verde (demo) | Administrador | `lucia.herrera@demo.example` |
+| Condominio Vista Verde (demo) | Residentes | `fabian.soto@demo.example`, `gabriela.nunez@demo.example`, `hector.lagos@demo.example`, `irene.campos@demo.example` |
+
+Contraseña de demostración para los once usuarios: `demo-pulse-2026`.
+
 ## Decisiones de modelo
 
 - **Comunidad del usuario inmutable.** `User.building_id` es de solo lectura (`attr_readonly`) después de crear el registro. Los reclamos, apoyos, incidentes, sanciones y eventos validan que sus usuarios pertenezcan a la misma comunidad; si un usuario cambiara de comunidad, esos registros quedarían incoherentes. En la versión de Rails instalada, intentar asignar `building_id` o `building` a un usuario persistido lanza `ActiveRecord::ReadonlyAttributeError`, y `update_column`/`update_columns` lanzan `ActiveRecord::ActiveRecordError`. En todos los casos la comunidad guardada no cambia.

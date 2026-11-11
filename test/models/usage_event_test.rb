@@ -83,15 +83,16 @@ class UsageEventTest < ActiveSupport::TestCase
   end
 
   test "database rejects metadata that is not a JSON object" do
-    [ "'[]'::jsonb", "'[1, 2]'::jsonb", "'\"text\"'::jsonb", "'1'::jsonb", "'null'::jsonb" ].each do |literal|
-      assert_database_error(ActiveRecord::CheckViolation) do
-        UsageEvent.connection.execute(<<~SQL)
-          INSERT INTO usage_events (building_id, user_id, event_type, metadata, created_at, updated_at)
-          VALUES (#{@building.id}, #{@resident.id}, 'login', #{literal}, now(), now())
-        SQL
+    assert_no_difference -> { UsageEvent.count } do
+      [ "'[]'::jsonb", "'[1, 2]'::jsonb", "'\"text\"'::jsonb", "'1'::jsonb", "'null'::jsonb" ].each do |literal|
+        assert_database_error(ActiveRecord::CheckViolation) do
+          UsageEvent.connection.execute(<<~SQL)
+            INSERT INTO usage_events (building_id, user_id, event_type, metadata, created_at, updated_at)
+            VALUES (#{@building.id}, #{@resident.id}, 'login', #{literal}, now(), now())
+          SQL
+        end
       end
     end
-    assert_equal 0, UsageEvent.count
   end
 
   test "database rejects missing building and user" do
