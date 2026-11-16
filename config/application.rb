@@ -37,5 +37,9 @@ module CommunityPulse
     # Middleware like session, flash, cookies can be added back manually.
     # Skip views, helpers and assets when generating a new resource.
     config.api_only = true
+
+    # Length of an API session in days. Validated by AuthToken.session_ttl,
+    # which fails at boot (see config/initializers/auth_session.rb) if invalid.
+    config.x.auth.session_ttl_days = ENV.fetch("AUTH_SESSION_TTL_DAYS", "7")
   end
 end

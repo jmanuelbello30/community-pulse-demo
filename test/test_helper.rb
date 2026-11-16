@@ -1,6 +1,13 @@
 ENV["RAILS_ENV"] ||= "test"
 require_relative "../config/environment"
 require "rails/test_help"
+require_relative "support/graphql_helpers"
+
+module ActionDispatch
+  class IntegrationTest
+    include GraphqlHelpers
+  end
+end
 
 module ActiveSupport
   class TestCase

@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
 module Mutations
-  class BaseMutation < GraphQL::Schema::RelayClassicMutation
+  # Plain mutations: arguments are flat (no `input:` wrapper) and the payload
+  # type is generated from the mutation name, e.g. SignInPayload.
+  class BaseMutation < GraphQL::Schema::Mutation
     argument_class Types::BaseArgument
     field_class Types::BaseField
-    input_object_class Types::BaseInputObject
     object_class Types::BaseObject
+
+    # Payloads are non-null: a failed operation returns `data: null` plus errors.
+    null false
   end
 end

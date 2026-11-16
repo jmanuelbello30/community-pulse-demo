@@ -2,11 +2,10 @@
 
 module Types
   class MutationType < Types::BaseObject
-    # TODO: remove me
-    field :test_field, String, null: false,
-      description: "An example field added by the generator"
-    def test_field
-      "Hello World"
-    end
+    # Root fields require an authenticated session by default (see RootField).
+    field_class Types::RootField
+
+    field :sign_in, mutation: Mutations::SignIn, authenticated: false
+    field :sign_out, mutation: Mutations::SignOut
   end
 end
