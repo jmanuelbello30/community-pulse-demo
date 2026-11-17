@@ -2,7 +2,7 @@ require "test_helper"
 
 class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
   test "root fields are limited to the real entry points" do
-    assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "categories", "complaint", "complaintStats", "complaints", "me" ], CommunityPulseSchema.query.fields.keys.sort
+    assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "categories", "complaint", "complaintStats", "complaints", "me", "similarComplaints", "suggestedCategory" ], CommunityPulseSchema.query.fields.keys.sort
     assert_equal [ "createComplaint", "hideComplaint", "restoreComplaint", "signIn", "signOut", "supportComplaint", "updateComplaintStatus" ], CommunityPulseSchema.mutation.fields.keys.sort
   end
 

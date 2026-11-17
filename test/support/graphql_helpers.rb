@@ -39,6 +39,15 @@ module GraphqlHelpers
     }
   GRAPHQL
   CATEGORIES_QUERY = "query { categories { id name slug } }".freeze
+  SUGGESTED_CATEGORY_QUERY = "query($text: String!) { suggestedCategory(text: $text) { id name slug } }".freeze
+  SIMILAR_COMPLAINTS_QUERY = <<~GRAPHQL.freeze
+    query($text: String!, $first: Int, $after: String, $last: Int, $before: String) {
+      similarComplaints(text: $text, first: $first, after: $after, last: $last, before: $before) {
+        nodes { #{COMPLAINT_FIELDS} }
+        pageInfo { hasNextPage hasPreviousPage endCursor startCursor }
+      }
+    }
+  GRAPHQL
 
   ADMIN_COMPLAINT_FIELDS = <<~GRAPHQL.freeze
     #{COMPLAINT_FIELDS}

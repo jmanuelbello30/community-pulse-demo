@@ -7,6 +7,8 @@ module Types
 
     PAGE_SIZE = 20
     MAX_PAGE_SIZE = 50
+    SIMILAR_PAGE_SIZE = 5
+    SIMILAR_MAX_PAGE_SIZE = 20
 
     field :me, Types::UserType, null: false,
       description: "The authenticated user."
@@ -44,6 +46,25 @@ module Types
     def complaint(id:)
       found = Complaint.visible_in(context[:current_user].building_id).includes(:category, :user).find_by(id: Ids.parse(id))
       found || raise(Errors.not_found)
+    end
+
+    field :suggested_category, Types::CategoryType, null: true,
+      description: "The category whose catalog keywords match the text best, or null when nothing matches or the best categories tie. Read-only: the category is still chosen explicitly in createComplaint." do
+      argument :text, String, required: true, description: "Up to #{AssistText::MAX_LENGTH} characters after stripping."
+    end
+
+    def suggested_category(text:)
+      CategorySuggester.call(assist_text(text))
+    end
+
+    field :similar_complaints, Types::ComplaintType.connection_type, null: false,
+      default_page_size: SIMILAR_PAGE_SIZE, max_page_size: SIMILAR_MAX_PAGE_SIZE,
+      description: "Visible complaints of the user's community that share words with the text, most relevant first (at most #{SimilarComplaints::MAX_RESULTS}). Read-only." do
+      argument :text, String, required: true, description: "Up to #{AssistText::MAX_LENGTH} characters after stripping."
+    end
+
+    def similar_complaints(text:)
+      SimilarComplaints.new(user: context[:current_user], text: assist_text(text)).relation
     end
 
     field :admin_complaints, Types::AdminComplaintType.connection_type, null: false, admin_only: true,
@@ -99,6 +120,13 @@ module Types
     end
 
     private
+
+    # Runs inside the resolver, so authentication (RootField) always goes first.
+    def assist_text(text)
+      AssistText.normalize!(text)
+    rescue AssistText::InvalidError => e
+      raise Errors.validation("text" => [ e.reason ])
+    end
 
     # The community always comes from the authenticated administrator.
     def build_report(from:, to:, top_limit:)

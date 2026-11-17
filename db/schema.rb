@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_11_120006) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_17_120001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -62,9 +62,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_11_120006) do
     t.datetime "hidden_at"
     t.bigint "hidden_by_id"
     t.string "hidden_reason"
-    t.tsvector "search_vector"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.virtual "search_vector", type: :tsvector, as: "(setweight(to_tsvector('spanish'::regconfig, (title)::text), 'A'::\"char\") || setweight(to_tsvector('spanish'::regconfig, description), 'B'::\"char\"))", stored: true
     t.index ["building_id", "category_id"], name: "index_complaints_on_building_id_and_category_id"
     t.index ["building_id", "created_at"], name: "index_complaints_on_building_id_and_created_at"
     t.index ["building_id", "status"], name: "index_complaints_on_building_id_and_status"

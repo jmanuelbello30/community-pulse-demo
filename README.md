@@ -747,6 +747,153 @@ COMPLAINT_IDS="$COMPLAINT_ID $ANONYMOUS_ID" bin/rails runner '
 unset PULSE_TOKEN PULSE_TOKEN_RESIDENT PULSE_PASSWORD COMPLAINT_ID ANONYMOUS_ID CATEGORY_ID COMPLAINT_IDS ADMIN_FIELDS
 ```
 
+## Ayudas al redactar: categoría sugerida y reclamos similares
+
+Dos consultas de **solo lectura** para quien está escribiendo un reclamo. No crean reclamos, apoyos, sesiones ni eventos de uso, y no cambian `createComplaint`: la categoría sigue siendo una elección explícita y nunca se asigna sola. **La persona decide** si usa la categoría sugerida y si apoya un reclamo existente en vez de crear uno nuevo. No usan IA ni servicios externos; funcionan con las palabras clave del catálogo y con la búsqueda de texto de PostgreSQL.
+
+### Contrato
+
+```graphql
+suggestedCategory(text: String!): Category
+similarComplaints(text: String!, first: Int, after: String, last: Int, before: String): ComplaintConnection!
+```
+
+- Requieren sesión y están disponibles para residentes y administradores. La autenticación se comprueba antes de validar el texto.
+- `text` se normaliza siempre en este orden: se eliminan los bytes NUL, se aplica `strip`, se rechaza el resultado vacío y se comprueba el largo (máximo 2200 caracteres). Un texto de solo NUL y espacios es vacío.
+- Errores `VALIDATION_ERROR` con `extensions.details`: `{"text": ["blank"]}` o `{"text": ["too_long"]}`. Como `suggestedCategory` admite `null`, GraphQL devuelve en ese caso `data: {"suggestedCategory": null}` junto con `errors`: revisa siempre `errors`.
+- Un texto sin términos útiles (solo puntuación o palabras vacías como «el», «de», «la») no es un error: `suggestedCategory` devuelve `null` y `similarComplaints` una conexión vacía.
+
+### Categoría sugerida
+
+Compara el texto con las `keywords` guardadas en cada categoría del catálogo global (no se exponen por GraphQL ni existe otro catálogo).
+
+- Ignora mayúsculas, tildes, signos y espacios repetidos. La letra `ñ` es distinta de `n`: «caneria» no coincide con «cañería».
+- Coincide por palabra completa («aguacate» no coincide con «agua») y admite palabras clave de varias palabras («salón comunal» exige ambas palabras seguidas).
+- Dos palabras son iguales si son idénticas o si una es la otra más `s` o `es`, con una base de al menos 3 letras: «ascensores» coincide con «ascensor» y «obra» con «obras». No hay más reglas lingüísticas: «luces» **no** coincide con «luz» (`luz` + `es` sería «luzes»).
+- Cada palabra clave distinta cuenta una vez, aunque el texto la repita. Se sugiere solo la categoría con más coincidencias. Sin coincidencias o con empate entre las mejores, devuelve `null`; «Otros» nunca es la respuesta por defecto.
+
+Limitaciones: las palabras clave son genéricas y pueden dar un falso positivo (en «Mi agua no tiene acceso a la luz del portón» gana «Seguridad» por «acceso» y «portón»); no entiende el significado, solo encuentra palabras.
+
+### Reclamos similares
+
+Busca entre los reclamos **visibles de tu comunidad** (la comunidad sale siempre del usuario autenticado; los ocultos se excluyen también para administradores; se incluyen los cuatro estados, porque un reclamo resuelto puede seguir siendo relevante). Devuelve `ComplaintType`, con el mismo anonimato de siempre: el autor y la unidad de un reclamo anónimo no aparecen para nadie. No se exponen apoyantes, palabras clave ni datos internos de la búsqueda.
+
+- El vector `complaints.search_vector` es una **columna generada** de PostgreSQL: se calcula con la configuración explícita `pg_catalog.spanish`, el título pesa más (A) que la descripción (B) y la base lo mantiene al insertar o modificar el título o la descripción, incluso con `update_all`, `insert_all`, SQL directo y seeds. Tiene un índice GIN. Es independiente de `default_text_search_config`.
+- El texto se reduce a sus raíces (stems) en español. Basta **compartir una raíz** con el reclamo: no se exige que coincidan todas las palabras. El orden es relevancia descendente (`ts_rank_cd`), luego `created_at` descendente y `id` descendente.
+- Se consideran como máximo los **100 reclamos más relevantes**. Los cursores `first`/`after`/`last`/`before` solo recorren ese conjunto y `pageInfo` no anuncia nada fuera de él. Página predeterminada de 5 y máximo de 20; la validación de paginación es la de los demás listados (`INVALID_PAGINATION`).
+- Los cursores son posiciones: si el resultado cambia entre dos peticiones, la página siguiente puede repetir o saltar elementos.
+
+Comportamiento real de la configuración española, comprobado en PostgreSQL:
+
+| Texto buscado | Efecto |
+|---|---|
+| «apagon» / «APAGÓN» | Coincide con «apagón»: las tildes se pliegan. No hace falta la extensión `unaccent`. |
+| «ascensores», «ruidos», «goteras» | Coincide con el singular: el stemming reconoce muchas variantes de género y número. |
+| «caneria» | **No** coincide con «cañería»: la `ñ` no se pliega. |
+| «se filtra agua» frente a «fuga de agua» | Solo coincide por «agua»: sin equivalencia semántica ni sinónimos. |
+| «ruido» frente a «ruidoso» / «ruidosas» | Con el diccionario actual «ruidosas» coincide con «ruido» y «ruidoso» no: las variantes de palabra no están garantizadas. |
+| «luz fundda» (error de tipeo) | No hay tolerancia a errores tipográficos. |
+
+**Coincidencia textual, no comprensión semántica.** Ambas ayudas encuentran palabras (o sus raíces), no ideas. Un reclamo con otras palabras puede no aparecer, y uno que comparte una palabra común puede aparecer sin ser realmente igual. Por eso solo orientan; mira los resultados antes de decidir.
+
+### Privacidad y logs
+
+El texto consultado es texto libre. En el log HTTP, `filter_parameters` oculta `query` y `variables`. En el SQL (nivel debug) las consultas que contienen el texto se ejecutan dentro de `ApplicationRecord.without_sql_logging`, y la consulta paginada solo contiene identificadores numéricos; `suggestedCategory` no envía el texto a SQL. No se silencia el logger globalmente. Las pruebas comprueban que ni el texto ni sus raíces aparecen en el log.
+
+### Migración
+
+La columna generada llega con la migración `20261117120001`. Al aplicarla, PostgreSQL recalcula las filas existentes sin modificar `updated_at` ni otros datos (reescribe la tabla y toma un bloqueo exclusivo breve). Se aplica con `bin/rails db:migrate`; no requiere `SUPERUSER`. Revertirla restaura la columna `tsvector` anterior (vacía) con su índice GIN.
+
+### Ejemplos con curl y Ruby
+
+Requieren `curl` y Ruby, el servidor levantado (`bin/rails server`) y la base con los seeds y la migración aplicada. Los ejemplos **crean un reclamo y un apoyo**; el último bloque borra solo eso.
+
+```bash
+export PULSE_URL=http://localhost:3000/graphql
+export PULSE_PASSWORD=demo-pulse-2026
+pretty() { ruby -rjson -e 'puts JSON.pretty_generate(JSON.parse(STDIN.read))'; }
+gql() {
+  ruby -rjson -e 'puts JSON.generate(query: ARGV[0], variables: ARGV[1].to_s.empty? ? {} : JSON.parse(ARGV[1]))' "$1" "$2" \
+    | curl -sS "$PULSE_URL" -H 'Content-Type: application/json' -H "Authorization: Bearer ${3:-$PULSE_TOKEN}" --data @-
+}
+token_of() { ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "signIn", "token")'; }
+SIGN_IN='mutation($email: String!, $password: String!) { signIn(email: $email, password: $password) { token } }'
+PULSE_TOKEN=$(gql "$SIGN_IN" "{\"email\":\"ana.morales@demo.example\",\"password\":\"$PULSE_PASSWORD\"}" | token_of)
+PULSE_TOKEN_2=$(gql "$SIGN_IN" "{\"email\":\"bruno.salazar@demo.example\",\"password\":\"$PULSE_PASSWORD\"}" | token_of)
+```
+
+**Categoría sugerida.** La primera es una coincidencia clara, la segunda empata («ascensor» y «ruido» suman uno cada una) y la tercera no tiene palabras útiles:
+
+```bash
+SUGGEST='query($text: String!) { suggestedCategory(text: $text) { id name slug } }'
+gql "$SUGGEST" '{"text":"Se cortó la LUZ y el tablero huele a quemado"}' | pretty
+gql "$SUGGEST" '{"text":"Ruido en el ascensor"}' | pretty
+gql "$SUGGEST" '{"text":"!!! ???"}' | pretty
+CATEGORY_ID=$(gql "$SUGGEST" '{"text":"Se cortó la luz en el pasillo"}' | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "suggestedCategory", "id")')
+```
+
+**Reclamos similares** mientras Ana redacta (los 3 más relevantes de su comunidad):
+
+```bash
+SIMILAR='query($text: String!, $first: Int, $after: String) {
+  similarComplaints(text: $text, first: $first, after: $after) {
+    nodes { id title status anonymous supportsCount author { name unit } }
+    pageInfo { hasNextPage endCursor }
+  }
+}'
+gql "$SIMILAR" '{"text":"Se cortó la luz en el pasillo","first":3}' | pretty
+gql "$SIMILAR" '{"text":"Se cortó la luz en el pasillo","first":3}' \
+  | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "similarComplaints", "pageInfo", "hasNextPage")'
+```
+
+Ana decide que su caso es nuevo y lo crea con la categoría que eligió (aquí, la sugerida). Después Bruno busca algo parecido y **decide apoyar** ese reclamo en vez de crear otro:
+
+```bash
+CREATE='mutation($title: String!, $description: String!, $categoryId: ID!) {
+  createComplaint(title: $title, description: $description, categoryId: $categoryId) { complaint { id title supportsCount } }
+}'
+RESPONSE=$(gql "$CREATE" "{\"title\":\"Lámpara quemada junto al buzón\",\"description\":\"El pasillo del piso 2 queda a oscuras\",\"categoryId\":\"$CATEGORY_ID\"}")
+echo "$RESPONSE" | pretty
+COMPLAINT_ID=$(echo "$RESPONSE" | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "createComplaint", "complaint", "id")')
+
+gql "$SIMILAR" '{"text":"lámpara quemada en el pasillo","first":3}' "$PULSE_TOKEN_2" | pretty
+SUPPORT='mutation($complaintId: ID!) { supportComplaint(complaintId: $complaintId) { complaint { id supportsCount } } }'
+gql "$SUPPORT" "{\"complaintId\":\"$COMPLAINT_ID\"}" "$PULSE_TOKEN_2" | pretty
+```
+
+**Errores de validación** (texto vacío o con solo espacios, y texto demasiado largo):
+
+```bash
+gql "$SIMILAR" '{"text":"   "}' | pretty
+gql "$SIMILAR" "{\"text\":\"$(ruby -e 'print "a" * 2201')\"}" | pretty
+```
+
+**Ruby** (sin `curl`), con `Net::HTTP`; `PULSE_TOKEN` se pasa explícitamente porque no está exportado:
+
+```bash
+PULSE_TOKEN="$PULSE_TOKEN" ruby -rnet/http -rjson -ruri -e '
+  uri = URI(ENV.fetch("PULSE_URL"))
+  query = "query($text: String!) { similarComplaints(text: $text, first: 3) { nodes { id title status } } }"
+  request = Net::HTTP::Post.new(uri, "Content-Type" => "application/json", "Authorization" => "Bearer #{ENV.fetch("PULSE_TOKEN")}")
+  request.body = JSON.generate(query: query, variables: { text: "Fuga de agua en el estacionamiento" })
+  response = Net::HTTP.start(uri.hostname, uri.port) { |http| http.request(request) }
+  puts JSON.pretty_generate(JSON.parse(response.body))
+'
+```
+
+**Limpieza.** Cierra las dos sesiones y borra solo el reclamo creado arriba con su apoyo. Es un borrado manual pensado únicamente para la base de desarrollo; la aplicación nunca borra reclamos:
+
+```bash
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN" | pretty
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN_2" | pretty
+COMPLAINT_IDS="$COMPLAINT_ID" bin/rails runner '
+  ids = ENV["COMPLAINT_IDS"].split.map(&:to_i)
+  puts "apoyos borrados: #{ComplaintSupport.where(complaint_id: ids).delete_all}"
+  puts "reclamos borrados: #{Complaint.where(id: ids).delete_all}"
+'
+unset PULSE_TOKEN PULSE_TOKEN_2 PULSE_PASSWORD COMPLAINT_ID CATEGORY_ID COMPLAINT_IDS RESPONSE SUGGEST SIMILAR CREATE SUPPORT
+```
+
 ## Decisiones de modelo
 
 - **Comunidad del usuario inmutable.** `User.building_id` es de solo lectura (`attr_readonly`) después de crear el registro. Los reclamos, apoyos, incidentes, sanciones y eventos validan que sus usuarios pertenezcan a la misma comunidad; si un usuario cambiara de comunidad, esos registros quedarían incoherentes. En la versión de Rails instalada, intentar asignar `building_id` o `building` a un usuario persistido lanza `ActiveRecord::ReadonlyAttributeError`, y `update_column`/`update_columns` lanzan `ActiveRecord::ActiveRecordError`. En todos los casos la comunidad guardada no cambia.

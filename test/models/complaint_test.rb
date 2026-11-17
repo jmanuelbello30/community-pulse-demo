@@ -34,7 +34,7 @@ class ComplaintTest < ActiveSupport::TestCase
     assert_nil complaint.hidden_at
     assert_nil complaint.hidden_by
     assert_nil complaint.hidden_reason
-    assert_nil complaint.search_vector
+    assert_not_nil complaint.search_vector
   end
 
   test "requires title and description" do
@@ -195,11 +195,12 @@ class ComplaintTest < ActiveSupport::TestCase
     end
   end
 
-  test "search_vector is a nullable tsvector with a GIN index" do
+  test "search_vector is a generated tsvector with a GIN index" do
     column = Complaint.columns_hash["search_vector"]
     index = Complaint.connection.indexes(:complaints).find { |candidate| candidate.columns == [ "search_vector" ] }
 
     assert_equal :tsvector, column.type
+    assert_predicate column, :virtual?
     assert column.null
     assert_not_nil index
     assert_equal :gin, index.using
