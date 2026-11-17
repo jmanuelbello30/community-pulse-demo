@@ -18,16 +18,40 @@ class Complaint < ApplicationRecord
 
   normalizes :title, with: ->(title) { title.strip }
   normalizes :description, with: ->(description) { description.strip }
+  normalizes :hidden_reason, with: ->(reason) { reason.strip }
 
   TITLE_MAX_LENGTH = 150
   DESCRIPTION_MAX_LENGTH = 2000
 
+  HIDDEN_REASON_MAX_LENGTH = 500
+  STATUS_NOTE_MAX_LENGTH = 500
+
   # Raised by the public write methods when the acting user is not a resident.
   class ResidentRequiredError < StandardError; end
+
+  # Raised by the administrative write methods when the acting user is not an admin.
+  class AdminRequiredError < StandardError; end
+
+  # Raised by the administrative write methods for an unusable reason or note.
+  # +details+ maps the GraphQL argument name to Rails error types, for example
+  # { "reason" => ["blank"] }.
+  class InvalidInputError < StandardError
+    attr_reader :details
+
+    def initialize(details)
+      @details = details
+      super("Invalid administrative input")
+    end
+  end
+
+  # Result of change_status!. +status_change+ is nil when nothing changed.
+  StatusUpdate = Data.define(:complaint, :status_change)
 
   validates :title, presence: true, length: { maximum: TITLE_MAX_LENGTH }
   validates :description, presence: true, length: { maximum: DESCRIPTION_MAX_LENGTH }
   validates :supports_count, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+  validates :hidden_reason, length: { maximum: HIDDEN_REASON_MAX_LENGTH }
+  validate :hidden_fields_present_together
   validates_community_members :user, :hidden_by
 
   # The single definition of "visible": hidden complaints never appear in
@@ -35,6 +59,17 @@ class Complaint < ApplicationRecord
   scope :visible, -> { where(hidden_at: nil) }
   scope :visible_in, ->(building_id) { visible.where(building_id: building_id) }
   scope :newest_first, -> { order(created_at: :desc, id: :desc) }
+
+  # Administrative views also reach hidden complaints, always inside one community.
+  scope :in_community, ->(building_id) { where(building_id: building_id) }
+  scope :hidden, -> { where.not(hidden_at: nil) }
+  scope :with_visibility, lambda { |visibility|
+    case visibility.to_s
+    when "visible" then visible
+    when "hidden" then hidden
+    else all
+    end
+  }
 
   # supports_count is maintained explicitly, never by callbacks: the demo seeds
   # write supports (ComplaintSupport.create!) and the counter themselves, and a
@@ -77,7 +112,101 @@ class Complaint < ApplicationRecord
       end
     end
 
+    # Changes the status of a complaint of the admin's community, hidden or not.
+    # The complaint row is locked like in support!, so concurrent changes are
+    # serialized. Changing to the current status writes nothing. A real change
+    # updates the complaint and appends its StatusChange in one transaction,
+    # with a single timestamp: resolved_at is set when entering resolved and
+    # cleared when leaving it; earlier resolutions stay in the history.
+    # The arguments are validated after the complaint is located and before the
+    # idempotent shortcut, so an invalid note fails even when nothing would change.
+    # Raises ActiveRecord::RecordNotFound (missing or other community),
+    # AdminRequiredError and InvalidInputError.
+    def change_status!(complaint_id:, to:, by:, note: nil)
+      require_admin!(by)
+      status = to.to_s
+      raise ArgumentError, "Unknown status" unless STATUSES.key?(status.to_sym)
+
+      transaction do
+        complaint = lock_in_community!(complaint_id, by)
+        note = normalize_status_note(note)
+        next StatusUpdate.new(complaint: complaint, status_change: nil) if complaint.status == status
+
+        now = Time.current
+        from_status = complaint.status
+        complaint.update!(status: status, resolved_at: (now if status == "resolved"), updated_at: now)
+        # The note is free text: its INSERT must not reach the SQL log.
+        change = without_sql_logging do
+          StatusChange.create!(
+            complaint: complaint, changed_by: by, from_status: from_status, to_status: status,
+            note: note, created_at: now, updated_at: now
+          )
+        end
+        StatusUpdate.new(complaint: complaint, status_change: change)
+      end
+    end
+
+    # Hides a complaint of the admin's community, keeping its status, supports
+    # and history. Hiding a hidden complaint succeeds and keeps the original
+    # reason, actor and date. Takes the same row lock as support!, so a support
+    # and a hide on one complaint are ordered: whichever commits first wins.
+    def hide!(complaint_id:, reason:, by:)
+      require_admin!(by)
+
+      transaction do
+        complaint = lock_in_community!(complaint_id, by)
+        reason = normalize_hidden_reason(reason)
+        next complaint if complaint.hidden_at.present?
+
+        # The reason is free text: its UPDATE must not reach the SQL log.
+        without_sql_logging { complaint.update!(hidden_at: Time.current, hidden_by: by, hidden_reason: reason) }
+        complaint
+      end
+    end
+
+    # Makes a hidden complaint visible again. Restoring a visible one succeeds
+    # without changes.
+    def restore!(complaint_id:, by:)
+      require_admin!(by)
+
+      transaction do
+        complaint = lock_in_community!(complaint_id, by)
+        next complaint if complaint.hidden_at.nil?
+
+        complaint.update!(hidden_at: nil, hidden_by: nil, hidden_reason: nil)
+        complaint
+      end
+    end
+
     private
+
+    def require_admin!(user)
+      raise AdminRequiredError, "Only administrators can manage complaints" unless user&.admin?
+    end
+
+    # Hidden complaints included. The community comes from the acting admin.
+    def lock_in_community!(complaint_id, admin)
+      raise ActiveRecord::RecordNotFound, "Couldn't find Complaint" unless complaint_id.is_a?(Integer)
+
+      in_community(admin.building_id).lock.find_by(id: complaint_id) ||
+        raise(ActiveRecord::RecordNotFound, "Couldn't find Complaint")
+    end
+
+    def normalize_hidden_reason(reason)
+      reason = reason.to_s.strip
+      raise InvalidInputError.new("reason" => [ "blank" ]) if reason.empty?
+      raise InvalidInputError.new("reason" => [ "too_long" ]) if reason.length > HIDDEN_REASON_MAX_LENGTH
+
+      reason
+    end
+
+    # Blank becomes nil.
+    def normalize_status_note(note)
+      note = note&.strip.presence
+      raise InvalidInputError.new("note" => [ "too_long" ]) if note && note.length > STATUS_NOTE_MAX_LENGTH
+
+      note
+    end
 
     def require_resident!(user)
       raise ResidentRequiredError, "Only residents can create or support complaints" unless user&.resident?
@@ -92,5 +221,16 @@ class Complaint < ApplicationRecord
       ComplaintSupport.create!(complaint: complaint, user: user)
       update_counters(complaint.id, supports_count: 1)
     end
+  end
+
+  private
+
+  # The hiding data describes one state: hidden_at, hidden_by and hidden_reason
+  # are all present or all absent.
+  def hidden_fields_present_together
+    present = { hidden_at: hidden_at, hidden_by: hidden_by_id, hidden_reason: hidden_reason }.select { |_, value| value.present? }
+    return if present.empty? || present.size == 3
+
+    (%i[hidden_at hidden_by hidden_reason] - present.keys).each { |attribute| errors.add(attribute, :blank) }
   end
 end

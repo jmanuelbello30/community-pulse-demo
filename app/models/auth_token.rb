@@ -44,15 +44,6 @@ class AuthToken < ApplicationRecord
       end
     end
 
-    # Query log tags make Rails inline SQL values instead of using bind
-    # parameters, so debug-level SQL logs would print token digests (bind
-    # filtering via filter_parameters does not apply). Queries that carry a
-    # digest run with SQL logging silenced.
-    def without_sql_logging(&block)
-      logger = ActiveRecord::Base.logger
-      logger ? logger.silence(&block) : yield
-    end
-
     def session_ttl
       parse_session_ttl_days(Rails.configuration.x.auth.session_ttl_days).days
     end

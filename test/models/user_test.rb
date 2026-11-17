@@ -194,7 +194,7 @@ class UserTest < ActiveSupport::TestCase
     when :complaints then create_complaint(user: user)
     when :complaint_supports then create_complaint_support(complaint: create_complaint(user: author), user: user)
     when :hidden_complaints
-      create_complaint(user: author, hidden_by: user, hidden_at: Time.current)
+      create_complaint(user: author, hidden_by: user, hidden_at: Time.current, hidden_reason: "Duplicate")
     when :status_changes_made
       create_status_change(complaint: create_complaint(user: author), changed_by: user)
     when :moderation_incidents then create_moderation_incident(user: user)
@@ -237,7 +237,7 @@ class UserTest < ActiveSupport::TestCase
   test "has history associations" do
     author = create_user(building: @building_one)
     complaint = create_complaint(user: @resident_one)
-    other = create_complaint(user: author, hidden_by: @admin_one, hidden_at: Time.current)
+    other = create_complaint(user: author, hidden_by: @admin_one, hidden_at: Time.current, hidden_reason: "Duplicate")
     support = create_complaint_support(complaint: complaint, user: author)
     change = create_status_change(complaint: complaint, changed_by: @admin_one)
     incident = create_moderation_incident(user: @resident_one)

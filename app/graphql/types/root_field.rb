@@ -26,9 +26,16 @@ module Types
 
     def resolve(object, args, query_ctx)
       raise Errors.unauthenticated if authenticated? && query_ctx[:current_user].nil?
-      raise Errors.admin_required if admin_only? && !query_ctx[:current_user]&.admin?
+      raise admin_error if admin_only? && !query_ctx[:current_user]&.admin?
 
       super
+    end
+
+    private
+
+    # Queries keep their "consult" wording; mutations get the "action" wording.
+    def admin_error
+      owner.graphql_name == "Mutation" ? Errors.admin_action_required : Errors.admin_required
     end
   end
 end

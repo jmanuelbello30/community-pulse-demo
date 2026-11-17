@@ -233,7 +233,7 @@ Todas las operaciones exigen sesión. Las palabras clave (`keywords`) de las cat
 - **Servidor decide.** `createComplaint` solo acepta `title`, `description`, `categoryId` y `anonymous`. El autor y la comunidad salen del usuario autenticado, el estado inicial es `NEW` y `supportsCount` empieza en 1. Cualquier otro argumento (`userId`, `buildingId`, `status`, `supportsCount`, `hiddenAt`…) falla en la validación de GraphQL y no escribe nada.
 - **Límites.** `title` hasta 150 caracteres y `description` hasta 2000, después de quitar espacios en los extremos. Se revisaron los seeds y los 40 reclamos de la base de desarrollo: ninguno se acerca al límite (máximos de 43 y 72 caracteres).
 - **IDs estrictos.** Un ID debe ser un entero positivo canónico. `"12abc"`, `" 12"`, `"12.0"` o `"-12"` nunca se interpretan como el reclamo 12.
-- **Ocultos.** Los reclamos ocultos no aparecen en el listado (tampoco para administradores) ni se pueden consultar o apoyar. Su gestión llega en un incremento posterior.
+- **Ocultos.** Los reclamos ocultos no aparecen en el listado (tampoco para administradores) ni se pueden consultar o apoyar. Los administradores los gestionan con las operaciones de la sección [Gestión de reclamos por el administrador](#gestión-de-reclamos-por-el-administrador-por-graphql).
 - **Errores** (HTTP 200, mensaje en español y `extensions.code` estable):
 
 | Código | Cuándo ocurre |
@@ -542,6 +542,209 @@ post.call("mutation { signOut { success } }", {}, token)
 gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN" | pretty
 gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN_RESIDENT" | pretty
 unset PULSE_TOKEN PULSE_TOKEN_RESIDENT PULSE_PASSWORD
+```
+
+## Gestión de reclamos por el administrador por GraphQL
+
+### Contrato
+
+```graphql
+enum ComplaintVisibility { VISIBLE  HIDDEN  ALL }
+
+type Query {
+  adminComplaints(categoryId: ID, status: ComplaintStatus, visibility: ComplaintVisibility = ALL,
+                  first: Int, after: String, last: Int, before: String): AdminComplaintConnection!
+  adminComplaint(id: ID!): AdminComplaintDetail!
+}
+type Mutation {
+  updateComplaintStatus(complaintId: ID!, status: ComplaintStatus!, note: String): UpdateComplaintStatusPayload!
+  hideComplaint(complaintId: ID!, reason: String!): HideComplaintPayload!
+  restoreComplaint(complaintId: ID!): RestoreComplaintPayload!
+}
+type UpdateComplaintStatusPayload { complaint: AdminComplaint!  statusChange: AdminStatusChange }  # null si no hubo cambio
+type HideComplaintPayload         { complaint: AdminComplaint! }
+type RestoreComplaintPayload      { complaint: AdminComplaint! }
+
+# Todos los campos de Complaint (incluido author) más los administrativos.
+type AdminComplaint {
+  id: ID!  title: String!  description: String!  status: ComplaintStatus!  anonymous: Boolean!
+  supportsCount: Int!  createdAt: ISO8601DateTime!  category: Category!
+  author: ComplaintAuthor                 # null si anonymous es true
+  resolvedAt: ISO8601DateTime
+  hidden: Boolean!  hiddenAt: ISO8601DateTime  hiddenReason: String
+  hiddenBy: ComplaintActor                # null si anonymous es true o no está oculto
+}
+type AdminComplaintDetail {               # AdminComplaint más el historial
+  # ...campos de AdminComplaint...
+  statusHistory(first: Int, after: String, last: Int, before: String): AdminStatusChangeConnection!
+}
+type AdminStatusChange {
+  id: ID!  fromStatus: ComplaintStatus!  toStatus: ComplaintStatus!  note: String
+  createdAt: ISO8601DateTime!
+  changedBy: ComplaintActor               # null si el reclamo es anónimo
+}
+type ComplaintActor { name: String! }     # el administrador que gestionó; no es el autor
+```
+
+Todas las operaciones exigen sesión **y rol administrador**. Un residente recibe `FORBIDDEN` antes de que se busque el reclamo, aunque el ID sea inválido. Los campos `hidden*` y `resolvedAt` existen solo en los tipos administrativos; `complaints` y `complaint` no cambian y siguen excluyendo los reclamos ocultos para todos, administradores incluidos.
+
+### Reglas
+
+- **Comunidad.** Sale siempre del administrador autenticado; ningún argumento la elige. Un ID inexistente, mal formado o de otra comunidad produce el **mismo** `NOT_FOUND` y no escribe nada. Las reglas de rol y comunidad también se aplican en los métodos de dominio (`Complaint.change_status!`, `hide!` y `restore!`), no solo en GraphQL.
+- **Estados.** Se permite cualquier transición entre los cuatro estados (resolver directamente, corregir o reabrir). El autor del cambio (`changed_by`) es el administrador autenticado, nunca un argumento. Cada cambio real crea un `StatusChange` con `from_status`, `to_status`, `changed_by` y `note`, y actualiza el reclamo en la misma transacción: si falla una escritura, se revierten ambas. Cambiar al estado actual devuelve éxito (`statusChange: null`) sin historial ni cambios de fechas.
+- **`resolved_at`.** Al pasar a `RESOLVED` toma el instante del cambio (el mismo del historial). Al salir de `RESOLVED` se limpia. Las resoluciones anteriores siguen en el historial, que solo se agrega.
+- **Nota.** Opcional; se recorta con `strip`, una nota vacía se guarda como `null` y el máximo es de 500 caracteres.
+- **Ocultar.** `reason` es obligatorio, se recorta con `strip` y admite hasta 500 caracteres después de recortar. `hidden_at`, `hidden_by_id` y `hidden_reason` se guardan juntos; el modelo exige que estén los tres o ninguno. Ocultar conserva estado, apoyos y historial. Repetir la operación devuelve éxito y conserva motivo, actor, fecha y `updated_at` originales.
+- **Restaurar.** Limpia los tres campos juntos. Restaurar un reclamo visible devuelve éxito sin cambios.
+- **Reclamos ocultos.** Se puede cambiar su estado desde estas operaciones. Siguen fuera de listados, búsquedas, estadísticas, rankings y reporte hasta que se restauren.
+- **Validación antes de la idempotencia.** Tras autenticar, autorizar y localizar el reclamo, se validan los argumentos: un motivo vacío o de más de 500 caracteres, o una nota de más de 500, produce `VALIDATION_ERROR` aunque la operación no fuera a cambiar nada. Con argumentos válidos, una operación repetida no escribe.
+- **Contador de apoyos.** Estas operaciones nunca escriben `supports_count`.
+- **Sin migraciones.** Usan las columnas existentes. Los campos `hidden_*` representan el ocultamiento vigente; la auditoría histórica de ocultamientos y restauraciones queda para un incremento posterior.
+
+### Errores
+
+HTTP 200, mensaje en español y `extensions.code` estable. Se suman a los de las secciones anteriores:
+
+| Código | Cuándo ocurre |
+|---|---|
+| `UNAUTHENTICATED` | Falta una sesión válida |
+| `FORBIDDEN` | Un residente usa una operación administrativa. Las mutaciones dicen «Solo los administradores pueden realizar esta acción.»; las consultas, «…pueden consultar esta información.» |
+| `NOT_FOUND` | ID inexistente, mal formado o de otra comunidad (respuesta idéntica) |
+| `VALIDATION_ERROR` | `{"reason": ["blank"]}`, `{"reason": ["too_long"]}` o `{"note": ["too_long"]}` |
+| `INVALID_PAGINATION` | `first` o `last` negativos, o un cursor inválido |
+
+### Anonimato
+
+Si el reclamo es anónimo, `author`, `hiddenBy` y `changedBy` son `null` en **todas** las entradas administrativas (listado, detalle, historial y payloads, incluido `statusChange`) y para cualquier administrador, también cuando el actor es el propio autor promovido a administrador. Las identidades reales se conservan en la base de datos. `ComplaintActor` es un tipo distinto de `ComplaintAuthor` y solo tiene `name`: no hay `id`, email, rol ni unidad, y ningún tipo administrativo llega a `User` ni a los apoyos.
+
+Esta protección cubre los **campos de identidad**. El texto libre (título, descripción, motivo de ocultamiento y notas) puede contener información escrita por las personas, y la API no lo analiza.
+
+### Consultas administrativas
+
+- `adminComplaints` incluye por defecto los reclamos visibles y los ocultos de la comunidad (`visibility: ALL`); `visibility: null` equivale a omitirlo. Filtros opcionales por `categoryId`, `status` y `visibility`. Usa el mismo orden (`created_at` y `id` descendentes), paginación y límites que `complaints`: 20 por defecto y 50 como máximo.
+- `adminComplaint(id)` devuelve un reclamo visible u oculto con su historial en `statusHistory`: orden `created_at` y `id` ascendentes, 20 por defecto y 50 como máximo, con los mismos errores de paginación. El historial existe solo en el detalle, no en el listado.
+- Ambas consultas precargan categoría, autor, quien ocultó y las personas del historial: el número de consultas SQL no crece con el tamaño de la página.
+
+### Concurrencia
+
+`hideComplaint`, `restoreComplaint` y `updateComplaintStatus` toman el mismo bloqueo de fila (`SELECT … FOR UPDATE`) que `supportComplaint`. Si un apoyo y un ocultamiento coinciden sobre un reclamo, gana el que confirma primero: si se completa el apoyo, se conserva; si se completa el ocultamiento, el apoyo recibe `NOT_FOUND` y no cambia nada. Los cambios de estado simultáneos quedan en cadena (`from_status` de cada cambio es el `to_status` del anterior).
+
+### Logs
+
+Las notas y los motivos son texto libre. Con las etiquetas de consulta activas, Rails escribe los valores dentro del SQL y `filter_parameters` no los alcanza: se comprobó en el log real que sin protección el `INSERT` de `status_changes` y el `UPDATE` de `complaints` mostraban el texto. Por eso esas dos escrituras se ejecutan dentro de `ApplicationRecord.without_sql_logging`, el mecanismo ya usado para los digests de las sesiones, que silencia el logger solo en ese hilo y durante ese bloque, y restaura el nivel aunque falle. Los parámetros HTTP (`query` y `variables`) se filtran con `filter_parameters`. Las pruebas comprueban la línea `Parameters`, el SQL capturado y la restauración del nivel.
+
+### Ejemplos con curl y Ruby
+
+Requieren `curl` y Ruby, la base de desarrollo con los seeds y el servidor levantado (`bin/rails server`). Los ejemplos **crean dos reclamos temporales propios** con una residente de Torres del Sol y los gestionan como su administrador; el último bloque borra solo esos reclamos, su historial y sus apoyos, y cierra las sesiones. Se verificaron desde WSL ejecutando los bloques tal como están escritos, con `bin/rails server` y `bin/rails runner`. Esos comandos necesitan el bit ejecutable de `bin/rails`: en WSL es `-rwxr-xr-x` y Git lo registra como `100755`. Si desde Windows (`\\wsl.localhost`) Git for Windows muestra archivos de `bin/` y `.kamal/hooks/` como modificados solo por el modo (`100755 → 100644`), es un efecto de esa vista: usa Git desde WSL, donde no hay cambios. Define las variables y las funciones (`gql` recibe una operación, sus variables y, de forma opcional, un token distinto de `$PULSE_TOKEN`):
+
+```bash
+export PULSE_URL=http://localhost:3000/graphql
+export PULSE_PASSWORD=demo-pulse-2026
+pretty() { ruby -rjson -e 'puts JSON.pretty_generate(JSON.parse(STDIN.read))'; }
+gql() {
+  ruby -rjson -e 'puts JSON.generate(query: ARGV[0], variables: ARGV[1].to_s.empty? ? {} : JSON.parse(ARGV[1]))' "$1" "$2" \
+    | curl -sS "$PULSE_URL" -H 'Content-Type: application/json' -H "Authorization: Bearer ${3:-$PULSE_TOKEN}" --data @-
+}
+dig_of() { ruby -rjson -e 'puts JSON.parse(STDIN.read).dig(*ARGV.map { |key| key.match?(/\A\d+\z/) ? key.to_i : key })' "$@"; }
+SIGN_IN='mutation($email: String!, $password: String!) { signIn(email: $email, password: $password) { token } }'
+PULSE_TOKEN=$(gql "$SIGN_IN" "{\"email\":\"marcos.vidal@demo.example\",\"password\":\"$PULSE_PASSWORD\"}" | dig_of data signIn token)
+PULSE_TOKEN_RESIDENT=$(gql "$SIGN_IN" "{\"email\":\"ana.morales@demo.example\",\"password\":\"$PULSE_PASSWORD\"}" | dig_of data signIn token)
+export PULSE_TOKEN PULSE_TOKEN_RESIDENT   # el ejemplo en Ruby los lee del entorno
+CATEGORY_ID=$(gql 'query { categories { id } }' | dig_of data categories 0 id)
+ADMIN_FIELDS='id title status anonymous supportsCount resolvedAt hidden hiddenAt hiddenReason hiddenBy { name } author { name unit }'
+```
+
+**Crear los dos reclamos temporales** como residente (uno con nombre y otro anónimo):
+
+```bash
+CREATE='mutation($title: String!, $description: String!, $categoryId: ID!, $anonymous: Boolean) {
+  createComplaint(title: $title, description: $description, categoryId: $categoryId, anonymous: $anonymous) { complaint { id } }
+}'
+export COMPLAINT_ID=$(gql "$CREATE" "{\"title\":\"Ejemplo README: filtración\",\"description\":\"Registro temporal de demostración\",\"categoryId\":\"$CATEGORY_ID\"}" "$PULSE_TOKEN_RESIDENT" | dig_of data createComplaint complaint id)
+export ANONYMOUS_ID=$(gql "$CREATE" "{\"title\":\"Ejemplo README: aviso anónimo\",\"description\":\"Registro temporal de demostración\",\"categoryId\":\"$CATEGORY_ID\",\"anonymous\":true}" "$PULSE_TOKEN_RESIDENT" | dig_of data createComplaint complaint id)
+echo "temporales: $COMPLAINT_ID $ANONYMOUS_ID"
+```
+
+**Cambiar el estado.** Resolver directamente fija `resolvedAt` y crea el historial; repetir el mismo estado devuelve `statusChange: null`; reabrir limpia `resolvedAt`:
+
+```bash
+STATUS='mutation($complaintId: ID!, $status: ComplaintStatus!, $note: String) {
+  updateComplaintStatus(complaintId: $complaintId, status: $status, note: $note) {
+    complaint { '"$ADMIN_FIELDS"' }
+    statusChange { id fromStatus toStatus note createdAt changedBy { name } }
+  }
+}'
+gql "$STATUS" "{\"complaintId\":\"$COMPLAINT_ID\",\"status\":\"RESOLVED\",\"note\":\"Reparado por el gasfíter\"}" | pretty
+gql "$STATUS" "{\"complaintId\":\"$COMPLAINT_ID\",\"status\":\"RESOLVED\"}" | pretty
+gql "$STATUS" "{\"complaintId\":\"$COMPLAINT_ID\",\"status\":\"IN_PROGRESS\",\"note\":\"La filtración reapareció\"}" | pretty
+```
+
+**Ocultar** (el reclamo desaparece del listado de la residente pero el administrador lo sigue viendo), **repetir** (conserva el motivo original) y **motivo inválido**:
+
+```bash
+HIDE='mutation($complaintId: ID!, $reason: String!) { hideComplaint(complaintId: $complaintId, reason: $reason) { complaint { '"$ADMIN_FIELDS"' } } }'
+gql "$HIDE" "{\"complaintId\":\"$COMPLAINT_ID\",\"reason\":\"  Reclamo duplicado  \"}" | pretty
+gql "$HIDE" "{\"complaintId\":\"$COMPLAINT_ID\",\"reason\":\"Otro motivo\"}" | dig_of data hideComplaint complaint hiddenReason
+gql "$HIDE" "{\"complaintId\":\"$COMPLAINT_ID\",\"reason\":\"   \"}" | pretty
+
+PUBLIC='query { complaints(first: 50) { nodes { id } } }'
+echo -n "visible para la residente: "
+gql "$PUBLIC" '{}' "$PULSE_TOKEN_RESIDENT" | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "complaints", "nodes").any? { |n| n["id"] == ENV["COMPLAINT_ID"] }'
+gql 'query { adminComplaints(visibility: HIDDEN, first: 50) { nodes { id title hiddenReason hiddenBy { name } } } }' '{}' | pretty
+```
+
+**Detalle con historial** (más antiguo primero, paginado) y **restaurar**:
+
+```bash
+gql 'query($id: ID!, $first: Int) { adminComplaint(id: $id) {
+  id status resolvedAt hidden hiddenReason
+  statusHistory(first: $first) { nodes { fromStatus toStatus note createdAt changedBy { name } } pageInfo { hasNextPage endCursor } }
+} }' "{\"id\":\"$COMPLAINT_ID\",\"first\":10}" | pretty
+
+gql 'mutation($complaintId: ID!) { restoreComplaint(complaintId: $complaintId) { complaint { id hidden hiddenAt hiddenReason hiddenBy { name } } } }' "{\"complaintId\":\"$COMPLAINT_ID\"}" | pretty
+```
+
+**Anonimato.** Aunque el administrador oculte el reclamo anónimo y cambie su estado, `author`, `hiddenBy` y `changedBy` son `null`:
+
+```bash
+gql "$HIDE" "{\"complaintId\":\"$ANONYMOUS_ID\",\"reason\":\"Prueba de anonimato\"}" | pretty
+gql "$STATUS" "{\"complaintId\":\"$ANONYMOUS_ID\",\"status\":\"IN_REVIEW\",\"note\":\"Revisando\"}" | pretty
+gql 'query($id: ID!) { adminComplaint(id: $id) { anonymous author { name } hiddenBy { name } statusHistory { nodes { changedBy { name } } } } }' "{\"id\":\"$ANONYMOUS_ID\"}" | pretty
+```
+
+**Errores.** Una residente recibe `FORBIDDEN`; un ID mal formado o inexistente, el mismo `NOT_FOUND`:
+
+```bash
+gql "$HIDE" "{\"complaintId\":\"$COMPLAINT_ID\",\"reason\":\"No debería\"}" "$PULSE_TOKEN_RESIDENT" | pretty
+gql 'query($id: ID!) { adminComplaint(id: $id) { id } }' "{\"id\":\"${COMPLAINT_ID}abc\"}" | pretty
+gql 'query($id: ID!) { adminComplaint(id: $id) { id } }' '{"id":"999999999"}' | pretty
+```
+
+**Ruby.** La misma consulta del detalle con `Net::HTTP`, sin `curl`:
+
+```bash
+ruby -rnet/http -rjson -e '
+  uri = URI(ENV.fetch("PULSE_URL"))
+  query = "query($id: ID!) { adminComplaint(id: $id) { id status hidden statusHistory(first: 10) { nodes { fromStatus toStatus note changedBy { name } } } } }"
+  request = Net::HTTP::Post.new(uri, "Content-Type" => "application/json", "Authorization" => "Bearer #{ENV.fetch("PULSE_TOKEN")}")
+  request.body = JSON.generate(query: query, variables: { id: ENV.fetch("COMPLAINT_ID") })
+  response = Net::HTTP.start(uri.host, uri.port) { |http| http.request(request) }
+  puts JSON.pretty_generate(JSON.parse(response.body))
+'
+```
+
+**Limpieza.** Cierra las dos sesiones y borra solo los dos reclamos temporales con su historial y sus apoyos. Es un borrado manual pensado únicamente para la base de desarrollo; la aplicación nunca borra reclamos:
+
+```bash
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN" | pretty
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN_RESIDENT" | pretty
+COMPLAINT_IDS="$COMPLAINT_ID $ANONYMOUS_ID" bin/rails runner '
+  ids = ENV["COMPLAINT_IDS"].split.map(&:to_i)
+  puts "historial borrado: #{StatusChange.where(complaint_id: ids).delete_all}"
+  puts "apoyos borrados: #{ComplaintSupport.where(complaint_id: ids).delete_all}"
+  puts "reclamos borrados: #{Complaint.where(id: ids).delete_all}"
+'
+unset PULSE_TOKEN PULSE_TOKEN_RESIDENT PULSE_PASSWORD COMPLAINT_ID ANONYMOUS_ID CATEGORY_ID COMPLAINT_IDS ADMIN_FIELDS
 ```
 
 ## Decisiones de modelo

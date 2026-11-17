@@ -121,13 +121,43 @@ class ComplaintTest < ActiveSupport::TestCase
     assert complaint.errors.of_kind?(:hidden_by, :different_community)
   end
 
+  test "hidden fields must be present together or absent together" do
+    now = Time.current
+    partial = [
+      { hidden_at: now }, { hidden_by: @admin }, { hidden_reason: "Spam" },
+      { hidden_at: now, hidden_by: @admin }, { hidden_at: now, hidden_reason: "Spam" }, { hidden_by: @admin, hidden_reason: "Spam" },
+      { hidden_at: now, hidden_by: @admin, hidden_reason: "  " }
+    ]
+
+    partial.each do |attrs|
+      complaint = build_complaint(**attrs)
+
+      assert_not complaint.valid?, "#{attrs.keys} should be rejected"
+      assert complaint.errors.of_kind?(:hidden_at, :blank) || complaint.errors.of_kind?(:hidden_by, :blank) ||
+             complaint.errors.of_kind?(:hidden_reason, :blank)
+    end
+    assert build_complaint.valid?
+    assert build_complaint(hidden_at: now, hidden_by: @admin, hidden_reason: "Spam").valid?
+  end
+
+  test "hidden_reason is stripped and limited to 500 characters" do
+    complaint = build_complaint(hidden_at: Time.current, hidden_by: @admin, hidden_reason: "  Spam  ")
+    assert complaint.valid?
+    assert_equal "Spam", complaint.hidden_reason
+
+    assert build_complaint(hidden_at: Time.current, hidden_by: @admin, hidden_reason: "a" * 500).valid?
+    too_long = build_complaint(hidden_at: Time.current, hidden_by: @admin, hidden_reason: "a" * 501)
+    assert_not too_long.valid?
+    assert too_long.errors.of_kind?(:hidden_reason, :too_long)
+  end
+
   test "the same category can be used by two communities" do
     assert create_complaint(user: @resident, category: @category).valid?
     assert create_complaint(user: @outsider, category: @category).valid?
   end
 
   test "associations" do
-    complaint = create_complaint(user: @resident, category: @category, hidden_by: @admin, hidden_at: Time.current)
+    complaint = create_complaint(user: @resident, category: @category, hidden_by: @admin, hidden_at: Time.current, hidden_reason: "Spam")
 
     assert_equal @building, complaint.building
     assert_includes @building.complaints, complaint

@@ -71,6 +71,64 @@ class GraphqlLoggingTest < ActionDispatch::IntegrationTest
     assert_not_logged "leaky-secret-9"
   end
 
+  test "the digest stays out of the log and the level is restored when the protected block raises" do
+    digest = AuthToken.digest("known-plain-token-31")
+    level = ActiveRecord::Base.logger.level
+
+    assert_raises(RuntimeError) do
+      AuthToken.without_sql_logging do
+        AuthToken.where(token_digest: digest).load
+        raise "failure inside the protected block"
+      end
+    end
+
+    assert_equal level, ActiveRecord::Base.logger.level
+    assert_not_includes @log.string, digest
+    AuthToken.where(token_digest: "visible-lookup-value").load
+    assert_includes @log.string, "visible-lookup-value", "SQL logging works again after the failure"
+  end
+
+  test "a failed session issue restores the logger level" do
+    level = ActiveRecord::Base.logger.level
+
+    assert_raises(ActiveRecord::RecordInvalid) { AuthToken.issue_for(nil) }
+
+    assert_equal level, ActiveRecord::Base.logger.level
+    assert_predicate ActiveRecord::Base.logger, :debug?
+  end
+
+  test "silencing is local to the thread that runs the block" do
+    inside = Thread::Queue.new
+    release = Thread::Queue.new
+    silenced = Thread.new do
+      AuthToken.without_sql_logging do
+        ActiveRecord::Base.logger.info "marker-from-silenced-thread"
+        inside << true
+        release.pop(timeout: 10)
+      end
+    end
+    assert inside.pop(timeout: 10), "the silenced thread did not start"
+
+    ActiveRecord::Base.logger.info "marker-from-other-thread"
+    release << true
+    assert silenced.join(10)
+
+    assert_includes @log.string, "marker-from-other-thread"
+    assert_not_includes @log.string, "marker-from-silenced-thread"
+  ensure
+    release&.close
+    silenced&.kill unless silenced&.join(1)
+  end
+
+  test "without a logger the block still runs and returns its value" do
+    original = ActiveRecord::Base.logger
+    ActiveRecord::Base.logger = nil
+
+    assert_equal :result, AuthToken.without_sql_logging { :result }
+  ensure
+    ActiveRecord::Base.logger = original
+  end
+
   private
 
   # Proves the capture works, so the negative assertions are meaningful, and

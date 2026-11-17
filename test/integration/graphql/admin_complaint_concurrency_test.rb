@@ -1,0 +1,227 @@
+require "test_helper"
+require_relative "../../support/admin_complaint_setup"
+
+# Supports, hides and status changes of one complaint compete for the same row
+# lock. Real concurrency needs committed rows and one connection per thread, so
+# this class opts out of the per-test transaction and removes what it creates.
+# Every wait is bounded and a stuck thread fails the test instead of hanging it.
+#
+# The two ordering tests do not rely on timing: one thread keeps the row lock
+# inside an open transaction, the other request must block until it commits.
+class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
+  include AdminComplaintSetup
+
+  self.use_transactional_tests = false
+
+  WAIT_SECONDS = 20
+  RACERS = 6
+
+  setup do
+    build_admin_world
+    @racers = Array.new(RACERS) { create_user(building: @building) }
+    @racers.each { |user| @tokens[user.id] = issue_session(user).last }
+    @complaint = open_complaint(title: "Contended complaint")
+    @workers = [ ActiveRecord::Base.connection_pool.size - 1, 1 ].max
+    # Loads constants before the threads start.
+    Complaint.support!(complaint_id: @complaint.id, by: @resident)
+  end
+
+  teardown do
+    complaint_ids = Complaint.where(building_id: [ @building.id, @other_building.id ]).pluck(:id)
+    users = User.where(building_id: [ @building.id, @other_building.id ])
+    StatusChange.where(complaint_id: complaint_ids).delete_all
+    ComplaintSupport.where(complaint_id: complaint_ids).delete_all
+    Complaint.where(id: complaint_ids).delete_all
+    AuthToken.where(user_id: users.select(:id)).delete_all
+    users.delete_all
+    Category.where(id: [ @category.id, @other_category.id ]).delete_all
+    Building.where(id: [ @building.id, @other_building.id ]).delete_all
+  end
+
+  def post_as(user, query, variables, session = self)
+    session.post "/graphql", params: { query: query, variables: variables },
+                             headers: { "Authorization" => "Bearer #{token_for(user)}" }, as: :json
+    JSON.parse(session.response.body)
+  end
+
+  def support_request(user)
+    [ user, GraphqlHelpers::SUPPORT_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s } ]
+  end
+
+  def hide_request(user, reason = "Raced")
+    [ user, GraphqlHelpers::HIDE_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s, reason: reason } ]
+  end
+
+  def status_request(user, status)
+    [ user, GraphqlHelpers::UPDATE_COMPLAINT_STATUS_MUTATION, { complaintId: @complaint.id.to_s, status: status } ]
+  end
+
+  # Runs the requests on at most @workers threads that start together and
+  # returns the parsed responses in request order (or the exception raised).
+  def run_concurrently(requests)
+    pending = Thread::Queue.new
+    requests.each_with_index { |request, index| pending << [ index, request ] }
+    results = Array.new(requests.size)
+    start_gate = Thread::Queue.new
+
+    threads = Array.new([ @workers, requests.size ].min) do
+      Thread.new do
+        session = open_session
+        start_gate.pop
+        ActiveRecord::Base.connection_pool.with_connection do
+          while (job = pending.pop(timeout: 0))
+            index, (user, query, variables) = job
+            results[index] = begin
+              post_as(user, query, variables, session)
+            rescue StandardError => e
+              e
+            end
+          end
+        end
+      end
+    end
+
+    start_gate.close
+    join_all(threads)
+    results
+  end
+
+  def join_all(threads)
+    stuck = threads.reject { |thread| thread.join(WAIT_SECONDS) }
+    stuck.each(&:kill)
+    flunk "#{stuck.size} thread(s) did not finish within #{WAIT_SECONDS}s" if stuck.any?
+  end
+
+  # Holds the row lock inside an open transaction running +block+ until released.
+  def hold_lock(action)
+    holding = Thread::Queue.new
+    release = Thread::Queue.new
+    holder = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        Complaint.transaction do
+          action.call
+          holding << true
+          release.pop(timeout: WAIT_SECONDS)
+        end
+      end
+    end
+    assert holding.pop(timeout: WAIT_SECONDS), "the lock holder did not start"
+    yield_release = -> { release << true; join_all([ holder ]) }
+    yield yield_release
+  ensure
+    release&.close
+    holder&.kill unless holder&.join(1)
+  end
+
+  def committed(&block)
+    ActiveRecord::Base.uncached(&block)
+  end
+
+  def committed_complaint
+    committed { Complaint.find(@complaint.id) }
+  end
+
+  def committed_supporter_ids
+    committed { ComplaintSupport.where(complaint_id: @complaint.id).pluck(:user_id).sort }
+  end
+
+  test "a support that completes first is kept when the hide waits for it" do
+    hold_lock(-> { Complaint.support!(complaint_id: @complaint.id, by: @supporter) }) do |commit|
+      hider = Thread.new { ActiveRecord::Base.connection_pool.with_connection { post_as(@admin, GraphqlHelpers::HIDE_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s, reason: "After the support" }, open_session) } }
+
+      assert_nil hider.join(1), "the hide must wait for the transaction that holds the row lock"
+      commit.call
+      body = hider.value
+
+      assert_nil body["errors"], body["errors"].inspect
+      assert_equal true, body.dig("data", "hideComplaint", "complaint", "hidden")
+      assert_equal 2, body.dig("data", "hideComplaint", "complaint", "supportsCount")
+    end
+
+    complaint = committed_complaint
+    assert_equal [ @resident.id, @supporter.id ].sort, committed_supporter_ids
+    assert_equal 2, complaint.supports_count
+    assert_not_nil complaint.hidden_at
+    assert_equal "After the support", complaint.hidden_reason
+  end
+
+  test "a hide that completes first rejects the waiting support as not found" do
+    hold_lock(-> { Complaint.hide!(complaint_id: @complaint.id, reason: "Hidden first", by: @admin) }) do |commit|
+      supporter = Thread.new { ActiveRecord::Base.connection_pool.with_connection { post_as(@supporter, GraphqlHelpers::SUPPORT_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s }, open_session) } }
+
+      assert_nil supporter.join(1), "the support must wait for the transaction that holds the row lock"
+      commit.call
+      body = supporter.value
+
+      assert_nil body["data"]
+      assert_equal [ "NOT_FOUND" ], error_codes(body)
+    end
+
+    complaint = committed_complaint
+    assert_equal [ @resident.id ], committed_supporter_ids
+    assert_equal 1, complaint.supports_count, "the rejected support did not move the counter"
+    assert_equal "Hidden first", complaint.hidden_reason
+  end
+
+  test "supports racing a hide end consistent and every success was really counted" do
+    requests = @racers.map { |user| support_request(user) } + [ hide_request(@admin) ]
+
+    responses = run_concurrently(requests)
+    support_responses = responses.first(RACERS)
+    hide_response = responses.last
+
+    assert_kind_of Hash, hide_response, hide_response.inspect
+    assert_nil hide_response["errors"]
+    support_responses.each { |response| assert_kind_of Hash, response, response.inspect }
+    succeeded = @racers.zip(support_responses).select { |_, response| response["errors"].nil? }.map { |user, _| user.id }
+    rejected = @racers.zip(support_responses).select { |_, response| response["errors"] }
+    rejected.each { |_, response| assert_equal [ "NOT_FOUND" ], error_codes(response) }
+
+    complaint = committed_complaint
+    supporter_ids = committed_supporter_ids
+    assert_not_nil complaint.hidden_at
+    assert_equal supporter_ids.size, complaint.supports_count
+    assert_equal ([ @resident.id ] + succeeded).sort, supporter_ids
+    assert_equal RACERS, succeeded.size + rejected.size
+  end
+
+  test "hide, restore and status change take the row lock before deciding anything" do
+    Complaint.hide!(complaint_id: @complaint.id, reason: "Hidden for the restore case", by: @admin)
+    operations = {
+      "hide!" => -> { Complaint.hide!(complaint_id: @complaint.id, reason: "Again", by: @admin_two) },
+      "restore!" => -> { Complaint.restore!(complaint_id: @complaint.id, by: @admin_two) },
+      "change_status!" => -> { Complaint.change_status!(complaint_id: @complaint.id, to: "new", by: @admin_two) }
+    }
+
+    operations.each do |name, operation|
+      hold_lock(-> { Complaint.lock.find(@complaint.id) }) do |commit|
+        worker = Thread.new { ActiveRecord::Base.connection_pool.with_connection { operation.call } }
+
+        # change_status! to the current status writes nothing, so it can only
+        # block if the method itself takes the lock.
+        assert_nil worker.join(1), "#{name} finished while another transaction held the row lock"
+        commit.call
+        assert worker.join(WAIT_SECONDS), "#{name} did not resume after the lock was released"
+      end
+    end
+  ensure
+    committed { Complaint.where(id: @complaint.id).update_all(hidden_at: nil, hidden_by_id: nil, hidden_reason: nil) }
+  end
+
+  test "concurrent status changes leave a consistent history" do
+    statuses = %w[IN_REVIEW IN_PROGRESS RESOLVED NEW IN_REVIEW RESOLVED IN_PROGRESS NEW]
+    requests = statuses.each_with_index.map { |status, index| status_request([ @admin, @admin_two ][index % 2], status) }
+
+    responses = run_concurrently(requests)
+
+    responses.each { |response| assert_kind_of Hash, response, response.inspect }
+    responses.each { |response| assert_nil response["errors"], response["errors"].inspect }
+    changes = committed { StatusChange.where(complaint_id: @complaint.id).order(:id).pluck(:from_status, :to_status) }
+    complaint = committed_complaint
+    assert_not_empty changes
+    assert_equal "new", changes.first.first
+    changes.each_cons(2) { |previous, current| assert_equal previous.last, current.first, "the history chain is broken: #{changes.inspect}" }
+    assert_equal changes.last.last, complaint.status
+    assert_equal complaint.status == "resolved", complaint.resolved_at.present?
+  end
+end

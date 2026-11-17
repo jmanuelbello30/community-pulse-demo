@@ -46,6 +46,34 @@ module Types
       found || raise(Errors.not_found)
     end
 
+    field :admin_complaints, Types::AdminComplaintType.connection_type, null: false, admin_only: true,
+      default_page_size: PAGE_SIZE, max_page_size: MAX_PAGE_SIZE,
+      description: "Complaints of the admin's community, hidden ones included, newest first." do
+      argument :category_id, ID, required: false, description: "Only complaints of this category."
+      argument :status, Types::ComplaintStatusEnum, required: false, description: "Only complaints in this status."
+      argument :visibility, Types::ComplaintVisibilityEnum, required: false, default_value: "all",
+        description: "Defaults to ALL; an explicit null is the same as omitting it."
+    end
+
+    def admin_complaints(category_id: nil, status: nil, visibility: nil)
+      scope = Complaint.in_community(context[:current_user].building_id)
+                       .with_visibility(visibility || "all")
+                       .includes(:category, :user, :hidden_by)
+      scope = scope.where(status: status) if status
+      scope = scope.where(category_id: Ids.parse(category_id) || 0) unless category_id.nil?
+      scope.newest_first
+    end
+
+    field :admin_complaint, Types::AdminComplaintDetailType, null: false, admin_only: true,
+      description: "A complaint of the admin's community, hidden or not, with its status history." do
+      argument :id, ID, required: true
+    end
+
+    def admin_complaint(id:)
+      found = Complaint.in_community(context[:current_user].building_id).includes(:category, :user, :hidden_by).find_by(id: Ids.parse(id))
+      found || raise(Errors.not_found)
+    end
+
     field :complaint_stats, Types::ComplaintStatsType, null: false, admin_only: true,
       description: "Statistics of the visible complaints of the admin's community created in the period." do
       argument :from, GraphQL::Types::ISO8601Date, required: false, description: "First day (America/Santiago). Defaults per the README."

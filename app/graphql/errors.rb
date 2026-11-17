@@ -40,6 +40,14 @@ module Errors
     )
   end
 
+  # Same code as admin_required, worded for operations that change data.
+  def self.admin_action_required
+    GraphQL::ExecutionError.new(
+      "Solo los administradores pueden realizar esta acción.",
+      extensions: { code: "FORBIDDEN" }
+    )
+  end
+
   # +reason+ is "inverted" or "too_long".
   def self.invalid_period(reason)
     GraphQL::ExecutionError.new(

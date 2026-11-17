@@ -2,8 +2,8 @@ require "test_helper"
 
 class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
   test "root fields are limited to the real entry points" do
-    assert_equal [ "assemblyReport", "categories", "complaint", "complaintStats", "complaints", "me" ], CommunityPulseSchema.query.fields.keys.sort
-    assert_equal [ "createComplaint", "signIn", "signOut", "supportComplaint" ], CommunityPulseSchema.mutation.fields.keys.sort
+    assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "categories", "complaint", "complaintStats", "complaints", "me" ], CommunityPulseSchema.query.fields.keys.sort
+    assert_equal [ "createComplaint", "hideComplaint", "restoreComplaint", "signIn", "signOut", "supportComplaint", "updateComplaintStatus" ], CommunityPulseSchema.mutation.fields.keys.sort
   end
 
   test "User is reachable only from Query.me and SignInPayload.user" do
@@ -49,11 +49,39 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
     assert_equal [ "signIn" ], root_fields.reject(&:authenticated?).map(&:graphql_name)
   end
 
-  test "only the report fields are admin-only" do
+  test "only the report and management fields are admin-only" do
     admin_only = CommunityPulseSchema.query.fields.values.select(&:admin_only?).map(&:graphql_name)
+    admin_mutations = CommunityPulseSchema.mutation.fields.values.select(&:admin_only?).map(&:graphql_name)
 
-    assert_equal [ "assemblyReport", "complaintStats" ], admin_only.sort
-    assert_empty CommunityPulseSchema.mutation.fields.values.select(&:admin_only?)
+    assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "complaintStats" ], admin_only.sort
+    assert_equal [ "hideComplaint", "restoreComplaint", "updateComplaintStatus" ], admin_mutations.sort
+  end
+
+  test "administrative types add the hiding data and reach no User or supporter" do
+    %w[AdminComplaint AdminComplaintDetail].each do |name|
+      type = CommunityPulseSchema.types.fetch(name)
+      reachable = reachable_object_types_from(type).map(&:graphql_name)
+
+      assert_not_includes reachable, "User"
+      assert_not_includes reachable, "ComplaintSupport"
+      assert_equal Types::ComplaintAuthorType, type.fields.fetch("author").type.unwrap
+    end
+    assert_equal [ "hidden", "hiddenAt", "hiddenBy", "hiddenReason", "resolvedAt" ],
+                 (Types::AdminComplaintType.fields.keys - Types::ComplaintType.fields.keys).sort
+    assert_equal [ "statusHistory" ], (Types::AdminComplaintDetailType.fields.keys - Types::AdminComplaintType.fields.keys)
+    assert_equal [ "name" ], Types::ComplaintActorType.fields.keys
+    assert_equal [ "changedBy", "createdAt", "fromStatus", "id", "note", "toStatus" ], Types::AdminStatusChangeType.fields.keys.sort
+    assert_not_includes Types::ComplaintType.fields.keys, "hiddenAt"
+  end
+
+  test "management mutations take only client-controlled arguments" do
+    mutations = CommunityPulseSchema.mutation.fields
+
+    assert_equal [ "complaintId", "note", "status" ], mutations.fetch("updateComplaintStatus").arguments.keys.sort
+    assert_equal [ "complaintId", "reason" ], mutations.fetch("hideComplaint").arguments.keys.sort
+    assert_equal [ "complaintId" ], mutations.fetch("restoreComplaint").arguments.keys.sort
+    assert_equal [ "complaintId", "status" ].sort,
+                 CommunityPulseSchema.mutation.fields.fetch("updateComplaintStatus").arguments.select { |_, a| a.type.non_null? }.keys.sort
   end
 
   test "report types never reach User, authors or supporters" do

@@ -9,6 +9,7 @@ class StatusChange < ApplicationRecord
 
   validates :from_status, presence: true
   validates :to_status, presence: true
+  validates :note, length: { maximum: Complaint::STATUS_NOTE_MAX_LENGTH }
   validates_community_members :changed_by, community: :community_id
 
   # A status change belongs to its complaint's community.

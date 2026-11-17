@@ -40,6 +40,49 @@ module GraphqlHelpers
   GRAPHQL
   CATEGORIES_QUERY = "query { categories { id name slug } }".freeze
 
+  ADMIN_COMPLAINT_FIELDS = <<~GRAPHQL.freeze
+    #{COMPLAINT_FIELDS}
+    resolvedAt hidden hiddenAt hiddenReason hiddenBy { name }
+  GRAPHQL
+  STATUS_CHANGE_FIELDS = "id fromStatus toStatus note createdAt changedBy { name }".freeze
+  UPDATE_COMPLAINT_STATUS_MUTATION = <<~GRAPHQL.freeze
+    mutation($complaintId: ID!, $status: ComplaintStatus!, $note: String) {
+      updateComplaintStatus(complaintId: $complaintId, status: $status, note: $note) {
+        complaint { #{ADMIN_COMPLAINT_FIELDS} }
+        statusChange { #{STATUS_CHANGE_FIELDS} }
+      }
+    }
+  GRAPHQL
+  HIDE_COMPLAINT_MUTATION = <<~GRAPHQL.freeze
+    mutation($complaintId: ID!, $reason: String!) {
+      hideComplaint(complaintId: $complaintId, reason: $reason) { complaint { #{ADMIN_COMPLAINT_FIELDS} } }
+    }
+  GRAPHQL
+  RESTORE_COMPLAINT_MUTATION = <<~GRAPHQL.freeze
+    mutation($complaintId: ID!) {
+      restoreComplaint(complaintId: $complaintId) { complaint { #{ADMIN_COMPLAINT_FIELDS} } }
+    }
+  GRAPHQL
+  ADMIN_COMPLAINTS_QUERY = <<~GRAPHQL.freeze
+    query($categoryId: ID, $status: ComplaintStatus, $visibility: ComplaintVisibility, $first: Int, $after: String, $last: Int, $before: String) {
+      adminComplaints(categoryId: $categoryId, status: $status, visibility: $visibility, first: $first, after: $after, last: $last, before: $before) {
+        nodes { #{ADMIN_COMPLAINT_FIELDS} }
+        pageInfo { hasNextPage hasPreviousPage endCursor startCursor }
+      }
+    }
+  GRAPHQL
+  ADMIN_COMPLAINT_QUERY = <<~GRAPHQL.freeze
+    query($id: ID!, $first: Int, $after: String, $last: Int, $before: String) {
+      adminComplaint(id: $id) {
+        #{ADMIN_COMPLAINT_FIELDS}
+        statusHistory(first: $first, after: $after, last: $last, before: $before) {
+          nodes { #{STATUS_CHANGE_FIELDS} }
+          pageInfo { hasNextPage hasPreviousPage endCursor startCursor }
+        }
+      }
+    }
+  GRAPHQL
+
   PERIOD_FIELDS = "period { from to timeZone days }".freeze
   STATUS_COUNT_FIELDS = "status count".freeze
   CATEGORY_COUNT_FIELDS = "category { id name slug } count".freeze
