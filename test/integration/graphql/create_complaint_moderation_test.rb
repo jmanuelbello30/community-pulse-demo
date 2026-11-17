@@ -298,7 +298,8 @@ class GraphqlCreateComplaintModerationTest < ActionDispatch::IntegrationTest
   test "incidents are not reachable through GraphQL" do
     names = CommunityPulseSchema.types.keys.map(&:downcase)
 
-    assert_empty names.grep(/incident|moderation|sanction/)
+    assert_empty names.grep(/incident|moderation/)
+    assert_equal [ "activesanction" ], names.grep(/sanction/), "the only sanction type is the user own ActiveSanction"
     assert_empty CommunityPulseSchema.query.fields.keys.grep(/incident|moderation/i)
     assert_empty CommunityPulseSchema.mutation.fields.keys.grep(/incident|moderation/i)
     assert_equal [ "complaint" ], CommunityPulseSchema.types.fetch("CreateComplaintPayload").fields.keys

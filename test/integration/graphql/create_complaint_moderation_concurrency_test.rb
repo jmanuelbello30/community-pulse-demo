@@ -30,6 +30,7 @@ class GraphqlCreateComplaintModerationConcurrencyTest < ActionDispatch::Integrat
     StatusChange.where(complaint_id: complaint_ids).delete_all
     ComplaintSupport.where(complaint_id: complaint_ids).delete_all
     ModerationIncident.where(user_id: user_ids).delete_all
+    UserSanction.where(user_id: user_ids).delete_all
     Complaint.where(id: complaint_ids).delete_all
     AuthToken.where(user_id: user_ids).delete_all
     User.where(id: user_ids).delete_all
@@ -106,11 +107,22 @@ class GraphqlCreateComplaintModerationConcurrencyTest < ActionDispatch::Integrat
     assert_equal [ "DAILY_LIMIT_REACHED" ], bodies.filter_map { |body| body["errors"]&.first&.dig("extensions", "code") }.uniq
   end
 
-  test "concurrent rejections record one incident each and use no quota" do
+  test "concurrent rejections record incidents until the third, which sanctions; the rest are blocked" do
     bodies = run_in_threads(4) { |_, session| create_in(session, @author, description: OFFENSIVE) }
 
+    codes = bodies.map { |body| body["errors"].first.dig("extensions", "code") }
+    assert_equal [ "INAPPROPRIATE_LANGUAGE" ] * 3 + [ "USER_SANCTIONED" ], codes.sort
+    assert_equal 3, committed { ModerationIncident.where(user_id: @author.id).count }
+    assert_equal 1, committed { UserSanction.where(user_id: @author.id).count }
+    assert_equal 1, bodies.count { |body| body["errors"].first.dig("extensions", "sanction") }, "only the third rejection reports the activation"
+    assert_equal 0, committed { Complaint.where(user_id: @author.id).count }
+  end
+
+  test "two concurrent rejections use no quota" do
+    bodies = run_in_threads(2) { |_, session| create_in(session, @author, description: OFFENSIVE) }
+
     assert_equal [ "INAPPROPRIATE_LANGUAGE" ], bodies.map { |body| body["errors"].first.dig("extensions", "code") }.uniq
-    assert_equal 4, committed { ModerationIncident.where(user_id: @author.id).count }
+    assert_equal 2, committed { ModerationIncident.where(user_id: @author.id).count }
     assert_equal 0, committed { Complaint.where(user_id: @author.id).count }
     Complaint::DAILY_LIMIT.times { assert_nil create_in(self, @author)["errors"] }
   end

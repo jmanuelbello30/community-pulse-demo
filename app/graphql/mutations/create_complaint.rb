@@ -4,7 +4,9 @@ module Mutations
   class CreateComplaint < BaseMutation
     description "Creates a complaint with the author's first support. Residents only. " \
                 "Rejected with INAPPROPRIATE_LANGUAGE when the text contains a listed expression and with " \
-                "DAILY_LIMIT_REACHED after 3 complaints in a day (America/Santiago)."
+                "DAILY_LIMIT_REACHED after 3 complaints in a day (America/Santiago). A user under a temporary " \
+                "sanction gets USER_SANCTIONED; the third rejection inside 7 days activates it and reports its " \
+                "end in extensions.sanction.endsAt."
 
     resident_only
 
@@ -31,8 +33,10 @@ module Mutations
       raise Errors.forbidden
     rescue Complaint::DailyLimitReachedError => e
       raise Errors.daily_limit_reached(limit: e.limit, resets_at: e.resets_at)
+    rescue UserSanction::ActiveError => e
+      raise Errors.user_sanctioned(ends_at: e.ends_at)
     rescue Complaint::LanguageRejectedError => e
-      raise Errors.inappropriate_language(e.fields)
+      raise Errors.inappropriate_language(e.fields, sanction_ends_at: e.sanction_ends_at)
     end
 
     private

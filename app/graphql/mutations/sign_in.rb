@@ -18,6 +18,10 @@ module Mutations
       raise Errors.invalid_credentials if user.nil?
 
       auth_token, plain_token = AuthToken.issue_for(user)
+      # The response may show the user's own private fields (activeSanction),
+      # but the request stays unauthenticated: current_user is not set, so no
+      # other field of the operation gains an identity.
+      (context[:signed_in_user_ids] ||= []) << user.id
       { token: plain_token, expires_at: auth_token.expires_at, user: user }
     end
   end

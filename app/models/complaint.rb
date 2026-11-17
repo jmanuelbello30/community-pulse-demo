@@ -48,10 +48,12 @@ class Complaint < ApplicationRecord
   # the fields that triggered it (:title, :description); it never carries the
   # matched expression or the text.
   class LanguageRejectedError < StandardError
-    attr_reader :fields
+    attr_reader :fields, :sanction_ends_at
 
-    def initialize(fields)
+    # +sanction_ends_at+ is set when this rejection activated a sanction.
+    def initialize(fields, sanction_ends_at: nil)
       @fields = fields
+      @sanction_ends_at = sanction_ends_at
       super("Complaint text rejected by the language filter")
     end
   end
@@ -109,12 +111,18 @@ class Complaint < ApplicationRecord
     # new and supports_count ends at 1. Any failure rolls everything back.
     #
     # Order: resident role, text validity (no SQL), then one transaction that
-    # locks the author, checks the daily limit with the time read after the
-    # lock, applies the language filter and creates the records. A rejected text
-    # records its ModerationIncident and nothing else; that transaction commits
-    # and the rejection is raised afterwards, so the incident is never rolled
-    # back. Raises RecordInvalid, DailyLimitReachedError (no incident) and
+    # locks the author, reads the time once after the lock, checks for an active
+    # sanction, then the daily limit, applies the language filter and creates
+    # the records. A rejected text records its ModerationIncident and, when it
+    # is the third in the window, the sanction; that transaction commits and
+    # the rejection is raised afterwards, so neither is rolled back (a failing
+    # sanction rolls the incident back too). Raises RecordInvalid,
+    # UserSanction::ActiveError and DailyLimitReachedError (no incident), and
     # LanguageRejectedError.
+    #
+    # Lock order of the whole model, never reversed: 1) the user row
+    # (FOR NO KEY UPDATE), 2) the complaint row (FOR UPDATE). open_for! takes
+    # only 1, the administrative writes only 2, support! takes 1 then 2.
     def open_for!(author:, category:, title:, description:, anonymous: false)
       require_resident!(author)
 
@@ -125,15 +133,19 @@ class Complaint < ApplicationRecord
       complaint.validate!
 
       rejection = nil
+      sanction = nil
       created = transaction do
         # NO KEY UPDATE serializes this author's creations without blocking the
         # foreign-key checks of their supports, so no lock cycle is possible.
         User.lock("FOR NO KEY UPDATE").find(author.id)
+        now = Time.current.floor(6)
+        UserSanction.ensure_not_sanctioned!(author, now)
         enforce_daily_limit!(author)
 
         rejection = LanguageFilter.default.check(title: complaint.title, description: complaint.description)
         if rejection
-          ModerationIncident.record_rejection!(user: author, match: rejection, title: complaint.title, description: complaint.description)
+          ModerationIncident.record_rejection!(user: author, match: rejection, title: complaint.title, description: complaint.description, at: now)
+          sanction = UserSanction.escalate_for_language!(user: author, now: now)
           next nil
         end
 
@@ -141,7 +153,7 @@ class Complaint < ApplicationRecord
         add_support_from!(complaint, author)
         complaint.reload
       end
-      raise LanguageRejectedError, rejection.fields if rejection
+      raise LanguageRejectedError.new(rejection.fields, sanction_ends_at: sanction&.effective_ends_at) if rejection
 
       created
     end
@@ -150,6 +162,10 @@ class Complaint < ApplicationRecord
     # Repeating a support is a no-op that still succeeds. The complaint row is
     # locked (SELECT ... FOR UPDATE) so concurrent supports of one complaint
     # are serialized; the unique index on complaint_supports is the last guard.
+    # A user under an active sanction cannot support, not even repeat a support:
+    # UserSanction::ActiveError, checked before the complaint is looked up so
+    # the answer never depends on the complaint. Takes the user lock first, then
+    # the complaint lock (see open_for!), and reads the time after the user lock.
     # Raises ActiveRecord::RecordNotFound when the complaint does not exist, is
     # hidden or belongs to another community. +complaint_id+ must be an Integer.
     def support!(complaint_id:, by:)
@@ -157,6 +173,8 @@ class Complaint < ApplicationRecord
       raise ActiveRecord::RecordNotFound, "Couldn't find Complaint" unless complaint_id.is_a?(Integer)
 
       transaction do
+        User.lock("FOR NO KEY UPDATE").find(by.id)
+        UserSanction.ensure_not_sanctioned!(by, Time.current.floor(6))
         complaint = visible_in(by.building_id).lock.find_by(id: complaint_id)
         raise ActiveRecord::RecordNotFound, "Couldn't find Complaint" if complaint.nil?
 

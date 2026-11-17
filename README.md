@@ -94,7 +94,8 @@ type Mutation {
 }
 type SignInPayload  { token: String!  expiresAt: ISO8601DateTime!  user: User! }
 type SignOutPayload { success: Boolean! }
-type User     { id: ID!  name: String!  email: String!  role: String!  unit: String  building: Building! }
+type User     { id: ID!  name: String!  email: String!  role: String!  unit: String  building: Building!  activeSanction: ActiveSanction }
+type ActiveSanction { startsAt: ISO8601DateTime!  endsAt: ISO8601DateTime! }
 type Building { id: ID!  name: String! }
 ```
 
@@ -903,11 +904,12 @@ unset PULSE_TOKEN PULSE_TOKEN_2 PULSE_PASSWORD COMPLAINT_ID CATEGORY_ID COMPLAIN
 1. Sesión válida (`UNAUTHENTICATED`) y rol residente (`FORBIDDEN`).
 2. Tipos de los argumentos y categoría existente (`VALIDATION_ERROR` sobre `categoryId`).
 3. Texto válido: título y descripción no vacíos y dentro de su largo (`VALIDATION_ERROR` sobre `title` o `description`).
-4. Límite diario: `DAILY_LIMIT_REACHED`.
-5. Filtro de lenguaje: `INAPPROPRIATE_LANGUAGE`.
-6. Se crean el reclamo y el primer apoyo.
+4. Sanción temporal vigente: `USER_SANCTIONED` (ver [Sanciones temporales](#sanciones-temporales)).
+5. Límite diario: `DAILY_LIMIT_REACHED`.
+6. Filtro de lenguaje: `INAPPROPRIATE_LANGUAGE`.
+7. Se crean el reclamo y el primer apoyo.
 
-Solo las solicitudes que llegan al paso 5 pueden registrar un incidente: un texto inválido, una categoría inexistente, un fallo de autenticación, un administrador o un cupo agotado nunca lo hacen.
+Solo las solicitudes que llegan al paso 6 pueden registrar un incidente: un texto inválido, una categoría inexistente, un fallo de autenticación, un administrador, una sanción vigente o un cupo agotado nunca lo hacen.
 
 ### Filtro de lenguaje
 
@@ -1051,6 +1053,185 @@ bin/rails moderation:purge_rejected_content
 bin/rails moderation:purge_rejected_content   # repetirla no cambia nada
 bin/rails runner '
   ModerationIncident.order(:id).each { |incident| puts "#{incident.created_at.to_date} #{incident.flagged_terms.inspect} texto=#{incident.content.inspect}" }
+'
+bin/rails runner 'puts "se borrará: #{ActiveRecord::Base.connection_db_config.database}"'
+bin/rails db:drop
+unset DATABASE_URL RAILS_ENV
+```
+
+## Sanciones temporales
+
+Tres rechazos del filtro de lenguaje en una ventana móvil de siete días activan una sanción automática. No hay multas, servicios externos ni tareas programadas, y tampoco gestión manual de sanciones, apelaciones ni notificaciones.
+
+### Reglas
+
+- **Qué cuenta.** Solo los incidentes del flujo de publicación (`complaint_title`, `complaint_description` y `complaint_title_and_description`). Cada ejecución rechazada es un incidente (ver «Incidente» más arriba).
+- **Ventana de 168 horas exactas.** Un incidente cuenta si `created_at > ahora − 168 h`: el borde inferior es exclusivo y uno de exactamente 168 h ya no cuenta. Son horas, no una semana de calendario, así que el cambio de hora de Santiago no la mueve.
+- **Tercer rechazo.** Registra su incidente y crea la sanción en la **misma transacción**, con una sola lectura de reloj: `starts_at` es el `created_at` de ese incidente.
+- **Duración.** 72 horas la primera sanción y 120 horas las siguientes (también exactas). La reincidencia es tener una sanción automática anterior **que no se levantó**; el antecedente no caduca en el MVP.
+- **Vigencia.** La sanción bloquea mientras `starts_at <= ahora < fin efectivo`, donde el fin efectivo es el menor entre `ends_at` y `lifted_at` (si existe). Expira por comparación temporal: no hay tarea que la cierre. No existe una operación para levantarla; la columna `lifted_at` solo se respeta si alguien la completa.
+- **Bloqueada, no extendida.** Con una sanción vigente `createComplaint` y `supportComplaint` responden `USER_SANCTIONED` antes de mirar el texto: no crean incidentes, no extienden ni duplican la sanción. Un reintento nunca añade nada.
+- **Incidentes no reutilizados.** Tras una sanción solo cuentan los incidentes con `created_at` **posterior a su `starts_at`** y **no anterior a su fin efectivo**. Como el incidente que la activó tiene `created_at = starts_at`, queda excluido aunque otros incidentes compartan el mismo instante. Un incidente en el instante exacto de la expiración (o del levantamiento) sí cuenta como nuevo. Levantar una sanción no recupera incidentes viejos, y tampoco cuenta como antecedente para alargar la siguiente (72 h).
+- **Sin retroactividad.** Nada se evalúa al desplegar, al consultar ni en los seeds: solo al registrar un incidente nuevo. Los incidentes anteriores a este incremento que sigan dentro de la ventana sí cuentan en esa evaluación.
+- **Retención.** Limpiar `content` (30 días) no cambia el cálculo: usa `created_at`, el contexto y el usuario.
+
+### Qué sigue disponible durante la sanción
+
+Consultar (`me`, `categories`, `complaints`, `complaint`, `suggestedCategory`, `similarComplaints`), iniciar sesión (`signIn`) y cerrar sesión (`signOut`). Los apoyos y reclamos anteriores se conservan. Quedan bloqueados `createComplaint` y `supportComplaint`. Un administrador sigue sin poder usar esas dos operaciones (`FORBIDDEN`) y gestiona los reclamos con normalidad.
+
+### Contrato
+
+- **`USER_SANCTIONED`**, también para un apoyo repetido durante el bloqueo (la sanción tiene prioridad sobre la idempotencia y no se escribe nada). `extensions.details.endsAt` es ISO 8601 con la zona explícita de Santiago. El mensaje indica la fecha legible:
+
+  ```json
+  {
+    "message": "Tu cuenta tiene una sanción temporal hasta el 20 de noviembre de 2026, 12:00 (hora de Santiago). Puedes consultar reclamos, pero no crear ni apoyar reclamos hasta entonces.",
+    "extensions": { "code": "USER_SANCTIONED", "details": { "endsAt": "2026-11-20T12:00:00-03:00" } }
+  }
+  ```
+
+- **El tercer rechazo** conserva `INAPPROPRIATE_LANGUAGE` y su `details`, y añade `extensions.sanction.endsAt` y una frase en el mensaje («Como alcanzaste 3 intentos en 7 días, no podrás crear ni apoyar reclamos hasta el …»). Los dos primeros rechazos no cambian.
+- **`activeSanction`** en `User`, solo con la identidad propia: `me` (la sesión de la petición) y `signIn.user` (la cuenta que acaba de iniciar sesión, aunque esa petición no lleve `Authorization`). Es `null` sin sanción vigente. Expone solo `startsAt` y `endsAt`: no hay incidentes, expresiones, texto ni sanciones de otras personas, y los incidentes siguen sin enlace con los reclamos publicados (incluidos los anónimos). `signIn` no autentica los demás campos de su operación.
+
+### Orden y reclamos que no existen
+
+`supportComplaint`: sesión, rol, `id` bien formado (un `id` mal formado sigue siendo `NOT_FOUND` sin consultar datos), sanción y, solo entonces, la búsqueda del reclamo. Un usuario sancionado recibe siempre `USER_SANCTIONED`, exista o no el reclamo, esté oculto o sea de otra comunidad, de modo que la respuesta nunca revela su existencia. Sin sanción, esos casos siguen siendo `NOT_FOUND`.
+
+### Transacciones y concurrencia
+
+Orden único de bloqueos: **1)** la fila del usuario (`FOR NO KEY UPDATE`) y **2)** la fila del reclamo (`FOR UPDATE`). `createComplaint` solo toma el 1; `supportComplaint` toma el 1 y luego el 2; ocultar, restaurar y cambiar el estado solo toman el 2, así que no hay ciclos. La hora se lee **después** del bloqueo y la sanción se consulta sin caché dentro de él. Por eso un apoyo que termina antes de que se confirme la sanción se conserva, y uno que obtiene el bloqueo después se rechaza. Rechazos concurrentes del mismo usuario se serializan y crean una sola sanción; los demás reciben `USER_SANCTIONED` sin registrar incidente. Si crear la sanción falla, la transacción se revierte completa, incluido el incidente nuevo, con un error genérico sin causa (la clase del error de la base es lo único que se registra). `supports_count` y la idempotencia no cambian.
+
+### Ejemplos con curl y Ruby
+
+Requieren `curl` y Ruby, el servidor levantado (`bin/rails server`) y la base de desarrollo con los seeds. Crean datos **temporales propios** (una comunidad con dos residentes y un reclamo) y el último bloque borra solo eso. Usa las funciones `pretty`, `gql` y `errors_of` de la sección de moderación.
+
+```bash
+export PULSE_URL=http://localhost:3000/graphql
+export PULSE_PASSWORD="$(ruby -rsecurerandom -e 'puts SecureRandom.hex(12)')"
+pretty() { ruby -rjson -e 'puts JSON.pretty_generate(JSON.parse(STDIN.read))'; }
+gql() {
+  ruby -rjson -e 'puts JSON.generate(query: ARGV[0], variables: ARGV[1].to_s.empty? ? {} : JSON.parse(ARGV[1]))' "$1" "$2" \
+    | curl -sS "$PULSE_URL" -H 'Content-Type: application/json' -H "Authorization: Bearer ${3:-$PULSE_TOKEN}" --data @-
+}
+errors_of() { ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("errors", []).map { |e| e.dig("extensions", "code") }.inspect'; }
+read -r BUILDING_ID USER_ID COMPLAINT_ID < <(bin/rails runner '
+  building = Building.create!(name: "Sanciones demo (temporal)")
+  user = User.create!(building: building, name: "Residente sancionable", email: "sancion.demo@temporal.example", password: ENV.fetch("PULSE_PASSWORD"))
+  owner = User.create!(building: building, name: "Vecina temporal", email: "vecina.sancion@temporal.example", password: ENV.fetch("PULSE_PASSWORD"))
+  complaint = Complaint.open_for!(author: owner, category: Category.first, title: "Ascensor detenido", description: "El ascensor B no funciona desde la mañana")
+  puts [ building.id, user.id, complaint.id ].join(" ")
+')
+SIGN_IN='mutation($email: String!, $password: String!) { signIn(email: $email, password: $password) { token } }'
+PULSE_TOKEN=$(gql "$SIGN_IN" "{\"email\":\"sancion.demo@temporal.example\",\"password\":\"$PULSE_PASSWORD\"}" | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "signIn", "token")')
+CATEGORY_ID=$(gql 'query { categories { id } }' | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "categories", 0, "id")')
+CREATE='mutation($title: String!, $description: String!, $categoryId: ID!) {
+  createComplaint(title: $title, description: $description, categoryId: $categoryId) { complaint { id } }
+}'
+SUPPORT='mutation($complaintId: ID!) { supportComplaint(complaintId: $complaintId) { complaint { id supportsCount } } }'
+OFFENSIVE="{\"title\":\"Aviso\",\"description\":\"El vecino es un idiota\",\"categoryId\":\"$CATEGORY_ID\"}"
+```
+
+**Advertencias.** Los dos primeros rechazos solo informan `INAPPROPRIATE_LANGUAGE`:
+
+```bash
+for n in 1 2; do gql "$CREATE" "$OFFENSIVE" | errors_of; done
+```
+
+**Tercer rechazo.** Mantiene `INAPPROPRIATE_LANGUAGE` e informa la sanción en `extensions.sanction.endsAt`:
+
+```bash
+gql "$CREATE" "$OFFENSIVE" | pretty
+```
+
+**Sanción activa**, vista por el propio usuario, y **lectura permitida** (el reclamo del vecino se consulta con normalidad):
+
+```bash
+gql 'query { me { name activeSanction { startsAt endsAt } } }' | pretty
+gql 'query($id: ID!) { complaint(id: $id) { title supportsCount } }' "{\"id\":\"$COMPLAINT_ID\"}" | pretty
+```
+
+**Publicar y apoyar quedan rechazados** con `USER_SANCTIONED` (el texto limpio también):
+
+```bash
+gql "$CREATE" "{\"title\":\"Aviso\",\"description\":\"Detalle limpio\",\"categoryId\":\"$CATEGORY_ID\"}" | pretty
+gql "$SUPPORT" "{\"complaintId\":\"$COMPLAINT_ID\"}" | pretty
+```
+
+**Iniciar sesión sigue permitido** y, sin cabecera `Authorization`, devuelve la sanción propia:
+
+```bash
+ruby -rjson -e 'puts JSON.generate(query: ARGV[0], variables: { email: "sancion.demo@temporal.example", password: ENV.fetch("PULSE_PASSWORD") })' \
+  'mutation($email: String!, $password: String!) { signIn(email: $email, password: $password) { user { activeSanction { endsAt } } } }' \
+  | curl -sS "$PULSE_URL" -H 'Content-Type: application/json' --data @- | pretty
+```
+
+**Ruby** (sin `curl`): el apoyo rechazado con `Net::HTTP`:
+
+```bash
+PULSE_TOKEN="$PULSE_TOKEN" COMPLAINT_ID="$COMPLAINT_ID" ruby -rnet/http -rjson -ruri -e '
+  uri = URI(ENV.fetch("PULSE_URL"))
+  query = "mutation($complaintId: ID!) { supportComplaint(complaintId: $complaintId) { complaint { id } } }"
+  request = Net::HTTP::Post.new(uri, "Content-Type" => "application/json", "Authorization" => "Bearer #{ENV.fetch("PULSE_TOKEN")}")
+  request.body = JSON.generate(query: query, variables: { complaintId: ENV.fetch("COMPLAINT_ID") })
+  response = Net::HTTP.start(uri.hostname, uri.port) { |http| http.request(request) }
+  puts JSON.parse(response.body).fetch("errors").map { |error| error.dig("extensions", "code") }.inspect
+'
+```
+
+**Datos creados.** Solo contexto y fechas (el texto rechazado no se imprime):
+
+```bash
+USER_ID="$USER_ID" bin/rails runner '
+  puts "incidentes: #{ModerationIncident.where(user_id: ENV.fetch("USER_ID")).count}"
+  UserSanction.where(user_id: ENV.fetch("USER_ID")).each { |s| puts "sanción #{s.reason} #{s.starts_at.iso8601} -> #{s.ends_at.iso8601} (#{((s.ends_at - s.starts_at) / 3600).to_i} h)" }
+'
+```
+
+**Limpieza.** Cierra la sesión y borra solo lo temporal de arriba (solo para la base de desarrollo):
+
+```bash
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN" | pretty
+USER_ID="$USER_ID" BUILDING_ID="$BUILDING_ID" bin/rails runner '
+  building = Building.find(ENV.fetch("BUILDING_ID"))
+  raise "no es la comunidad temporal" unless building.name == "Sanciones demo (temporal)"
+  user_ids = User.where(building_id: building.id).pluck(:id)
+  ids = Complaint.where(building_id: building.id).pluck(:id)
+  puts "apoyos borrados: #{ComplaintSupport.where(complaint_id: ids).delete_all}"
+  puts "reclamos borrados: #{Complaint.where(id: ids).delete_all}"
+  puts "incidentes borrados: #{ModerationIncident.where(user_id: user_ids).delete_all}"
+  puts "sanciones borradas: #{UserSanction.where(user_id: user_ids).delete_all}"
+  puts "sesiones borradas: #{AuthToken.where(user_id: user_ids).delete_all}"
+  User.where(id: user_ids).delete_all
+  building.delete
+'
+unset PULSE_TOKEN PULSE_PASSWORD BUILDING_ID USER_ID COMPLAINT_ID CATEGORY_ID CREATE SUPPORT SIGN_IN OFFENSIVE
+```
+
+**El paso del tiempo, en una base temporal dedicada.** No se cambia el reloj del sistema ni las fechas de datos existentes: la demostración crea y borra su propia base (`community_pulse_sanction_demo`), usa `travel_to` solo dentro del proceso de `bin/rails runner` y comprueba el nombre de la base antes de borrarla.
+
+```bash
+export DATABASE_URL=postgresql:///community_pulse_sanction_demo RAILS_ENV=test
+bin/rails db:create db:schema:load
+bin/rails runner '
+  require "active_support/testing/time_helpers"
+  include ActiveSupport::Testing::TimeHelpers
+  puts "base: #{ActiveRecord::Base.connection_db_config.database}"
+  category = Category.create!(name: "Demo", slug: "demo")
+  building = Building.create!(name: "Sanciones tiempo demo")
+  user = User.create!(building: building, name: "Residente", email: "tiempo@temporal.example", password: SecureRandom.hex(12))
+  reject = lambda do
+    Complaint.open_for!(author: user, category: category, title: "Aviso", description: "El vecino es un idiota")
+  rescue Complaint::LanguageRejectedError, UserSanction::ActiveError => error
+    "#{error.class.name.demodulize} sanción_hasta=#{(error.try(:sanction_ends_at) || error.try(:ends_at))&.iso8601}"
+  end
+  travel_to Time.utc(2026, 11, 17, 15) do
+    3.times { puts reject.call }
+    puts "durante la sanción: #{reject.call}"
+  end
+  sanction = UserSanction.sole
+  travel_to(sanction.ends_at - 1.second) { puts "un segundo antes del fin: #{reject.call}" }
+  travel_to(sanction.ends_at) { 3.times { puts "en el fin exacto: #{reject.call}" } }
+  puts UserSanction.order(:id).map { |s| "#{((s.ends_at - s.starts_at) / 3600).to_i} h" }.inspect
 '
 bin/rails runner 'puts "se borrará: #{ActiveRecord::Base.connection_db_config.database}"'
 bin/rails db:drop

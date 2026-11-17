@@ -4,6 +4,10 @@ class ModerationIncident < ApplicationRecord
   # Rejected text is kept this long, then only its content is cleared.
   RETENTION_DAYS = 30
 
+  # Contexts written by the complaint publishing flow. Only these incidents
+  # count towards a sanction; the list grows only with a deliberate decision.
+  LANGUAGE_CONTEXTS = %w[complaint_title complaint_description complaint_title_and_description].freeze
+
   # Raised when a rejection could not be recorded. Its message is fixed and it
   # has no cause on purpose: the original database error carries the failing
   # row, which includes the rejected text.
@@ -25,13 +29,16 @@ class ModerationIncident < ApplicationRecord
   validates :context, presence: true
   validates_community_members :user
 
+  scope :language_incidents, -> { where(context: LANGUAGE_CONTEXTS) }
+
   class << self
     # Records one incident for a complaint rejected by the language filter.
     # +match+ is a LanguageFilter::Match. Only the fields that triggered the
     # filter are stored, labeled when both did. The complaint is never linked.
     # Must run inside the transaction that decides the rejection, which commits
-    # before the rejection is reported.
-    def record_rejection!(user:, match:, title:, description:)
+    # before the rejection is reported. +at+ fixes created_at: the sanction
+    # check uses the same instant, so both share one clock reading.
+    def record_rejection!(user:, match:, title:, description:, at: nil)
       texts = { title: title, description: description }.slice(*match.fields)
       content = texts.size == 1 ? texts.values.first : texts.map { |field, text| "#{field}: #{text}" }.join("\n")
 
@@ -39,7 +46,7 @@ class ModerationIncident < ApplicationRecord
       without_sql_logging do
         create!(
           building_id: user.building_id, user: user, context: "complaint_#{match.fields.join('_and_')}",
-          flagged_terms: match.terms, content: content
+          flagged_terms: match.terms, content: content, **(at ? { created_at: at, updated_at: at } : {})
         )
       end
     rescue ActiveRecord::ActiveRecordError => e

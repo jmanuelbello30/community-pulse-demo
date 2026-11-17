@@ -2,7 +2,8 @@
 
 module Mutations
   class SupportComplaint < BaseMutation
-    description "Supports a visible complaint of the user's community. Residents only; repeating it succeeds without counting twice."
+    description "Supports a visible complaint of the user's community. Residents only; repeating it succeeds without counting twice. " \
+                "A user under a temporary sanction gets USER_SANCTIONED, repeated supports included."
 
     resident_only
 
@@ -19,6 +20,8 @@ module Mutations
       raise Errors.not_found
     rescue Complaint::ResidentRequiredError
       raise Errors.forbidden
+    rescue UserSanction::ActiveError => e
+      raise Errors.user_sanctioned(ends_at: e.ends_at)
     end
   end
 end
