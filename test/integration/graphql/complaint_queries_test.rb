@@ -117,7 +117,7 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
   end
 
   test "returns 20 complaints by default and never more than 50" do
-    55.times { open_complaint }
+    55.times { create_published_complaint(user: @resident, category: @water, description: "Some detail") }
 
     assert_equal 20, list.dig("data", "complaints", "nodes").size
     assert_equal true, list.dig("data", "complaints", "pageInfo", "hasNextPage")
@@ -127,7 +127,7 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
   end
 
   test "walks every page without repeating or skipping complaints" do
-    complaints = Array.new(23) { open_complaint }
+    complaints = Array.new(23) { create_published_complaint(user: @resident, category: @water, description: "Some detail") }
     expected = complaints.map(&:id).sort.reverse
     seen = []
     cursor = nil
@@ -170,7 +170,7 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
     list # warm up lazy loading and schema caches
     one_complaint = count_queries { list }
 
-    14.times { open_complaint(category: [ @water, @lights ].sample) }
+    14.times { create_published_complaint(user: @resident, category: [ @water, @lights ].sample, description: "Some detail") }
     many_complaints = count_queries { list }
 
     assert_equal 15, listed_ids(list).size

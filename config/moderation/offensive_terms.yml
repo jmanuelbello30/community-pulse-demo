@@ -1,0 +1,45 @@
+# Offensive terms for the language filter applied to createComplaint.
+#
+# - Every form is listed explicitly: there are no plural or gender rules.
+# - Matching ignores case and accents (the letter ñ stays distinct) and only
+#   matches whole words; multi-word entries must appear as consecutive words.
+# - Keep the list small and conservative: only insults aimed at people, never
+#   words with an everyday meaning (for example "perra", "basura", "maldito").
+# - Entries are quoted so YAML does not turn words such as "no" into booleans.
+# - Changing this file requires restarting the application.
+terms:
+  - "idiota"
+  - "idiotas"
+  - "imbécil"
+  - "imbéciles"
+  - "estúpido"
+  - "estúpida"
+  - "estúpidos"
+  - "estúpidas"
+  - "cretino"
+  - "cretina"
+  - "cretinos"
+  - "cretinas"
+  - "tarado"
+  - "tarada"
+  - "tarados"
+  - "taradas"
+  - "subnormal"
+  - "subnormales"
+  - "gilipollas"
+  - "pelotudo"
+  - "pelotuda"
+  - "pelotudos"
+  - "pelotudas"
+  - "malparido"
+  - "malparida"
+  - "malparidos"
+  - "malparidas"
+  - "maricón"
+  - "maricones"
+  - "conchetumadre"
+  - "conchetumare"
+  - "hijo de puta"
+  - "hijos de puta"
+  - "hija de puta"
+  - "hijas de puta"

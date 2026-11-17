@@ -26,8 +26,35 @@ class Complaint < ApplicationRecord
   HIDDEN_REASON_MAX_LENGTH = 500
   STATUS_NOTE_MAX_LENGTH = 500
 
+  # Complaints one user may create per calendar day (America/Santiago).
+  DAILY_LIMIT = 3
+
   # Raised by the public write methods when the acting user is not a resident.
   class ResidentRequiredError < StandardError; end
+
+  # Raised by open_for! when the author already created DAILY_LIMIT complaints
+  # today. +resets_at+ is the start of the next day in America/Santiago.
+  class DailyLimitReachedError < StandardError
+    attr_reader :limit, :resets_at
+
+    def initialize(limit:, resets_at:)
+      @limit = limit
+      @resets_at = resets_at
+      super("Daily complaint limit reached")
+    end
+  end
+
+  # Raised by open_for! when the language filter rejects the text. +fields+ lists
+  # the fields that triggered it (:title, :description); it never carries the
+  # matched expression or the text.
+  class LanguageRejectedError < StandardError
+    attr_reader :fields
+
+    def initialize(fields)
+      @fields = fields
+      super("Complaint text rejected by the language filter")
+    end
+  end
 
   # Raised by the administrative write methods when the acting user is not an admin.
   class AdminRequiredError < StandardError; end
@@ -80,17 +107,43 @@ class Complaint < ApplicationRecord
     # Creates a complaint for +author+ and the author's first support in a
     # single transaction. The community comes from the author, the status is
     # new and supports_count ends at 1. Any failure rolls everything back.
+    #
+    # Order: resident role, text validity (no SQL), then one transaction that
+    # locks the author, checks the daily limit with the time read after the
+    # lock, applies the language filter and creates the records. A rejected text
+    # records its ModerationIncident and nothing else; that transaction commits
+    # and the rejection is raised afterwards, so the incident is never rolled
+    # back. Raises RecordInvalid, DailyLimitReachedError (no incident) and
+    # LanguageRejectedError.
     def open_for!(author:, category:, title:, description:, anonymous: false)
       require_resident!(author)
 
-      transaction do
-        complaint = create!(
-          building_id: author.building_id, user: author, category: category,
-          title: title, description: description, anonymous: anonymous
-        )
+      complaint = new(
+        building_id: author.building_id, user: author, category: category,
+        title: title, description: description, anonymous: anonymous
+      )
+      complaint.validate!
+
+      rejection = nil
+      created = transaction do
+        # NO KEY UPDATE serializes this author's creations without blocking the
+        # foreign-key checks of their supports, so no lock cycle is possible.
+        User.lock("FOR NO KEY UPDATE").find(author.id)
+        enforce_daily_limit!(author)
+
+        rejection = LanguageFilter.default.check(title: complaint.title, description: complaint.description)
+        if rejection
+          ModerationIncident.record_rejection!(user: author, match: rejection, title: complaint.title, description: complaint.description)
+          next nil
+        end
+
+        complaint.save!
         add_support_from!(complaint, author)
         complaint.reload
       end
+      raise LanguageRejectedError, rejection.fields if rejection
+
+      created
     end
 
     # Adds +by+'s support to a visible complaint of the same community.
@@ -179,6 +232,18 @@ class Complaint < ApplicationRecord
     end
 
     private
+
+    # Counts every complaint the author created today, hidden or resolved ones
+    # included. The day is a calendar day in America/Santiago taken from the
+    # current time, which callers read after locking the author; its limits come
+    # from ReportPeriod, which does not assume 24-hour days.
+    def enforce_daily_limit!(author)
+      date = ReportPeriod.zone.at(Time.current).to_date
+      period = ReportPeriod.new(from: date, to: date, today: date)
+      return if where(user_id: author.id, created_at: period.range).count < DAILY_LIMIT
+
+      raise DailyLimitReachedError.new(limit: DAILY_LIMIT, resets_at: period.ends_before)
+    end
 
     def require_admin!(user)
       raise AdminRequiredError, "Only administrators can manage complaints" unless user&.admin?

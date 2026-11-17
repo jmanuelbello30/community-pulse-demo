@@ -53,6 +53,17 @@ module ActiveSupport
       }.merge(attrs))
     end
 
+    # A published complaint as Complaint.open_for! leaves it (the author's first
+    # support and supports_count 1), created directly so tests that only need
+    # many complaints of one author do not go through the daily limit or the
+    # language filter. Tests of those rules use open_for! itself.
+    def create_published_complaint(user:, category: create_category, **attrs)
+      complaint = create_complaint(user: user, category: category, **attrs)
+      ComplaintSupport.create!(complaint: complaint, user: user)
+      Complaint.update_counters(complaint.id, supports_count: 1)
+      complaint.reload
+    end
+
     def create_complaint_support(complaint:, user:)
       ComplaintSupport.create!(complaint: complaint, user: user)
     end

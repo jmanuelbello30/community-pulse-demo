@@ -64,6 +64,23 @@ module Errors
     )
   end
 
+  # The user may create no more complaints today (calendar day in America/Santiago).
+  def self.daily_limit_reached(limit:, resets_at:)
+    GraphQL::ExecutionError.new(
+      "Alcanzaste el límite de #{limit} reclamos por día. Podrás publicar de nuevo mañana.",
+      extensions: { code: "DAILY_LIMIT_REACHED", details: { limit: limit, resetsAt: resets_at.iso8601 } }
+    )
+  end
+
+  # +fields+ are the arguments that triggered the filter. Neither the detected
+  # expression nor any text is ever returned.
+  def self.inappropriate_language(fields)
+    GraphQL::ExecutionError.new(
+      "Tu reclamo contiene lenguaje inapropiado. Revisa el título y la descripción y vuelve a intentarlo.",
+      extensions: { code: "INAPPROPRIATE_LANGUAGE", details: fields.to_h { |field| [ field.to_s, [ "inappropriate_language" ] ] } }
+    )
+  end
+
   def self.invalid_pagination
     GraphQL::ExecutionError.new(
       "Los parámetros de paginación no son válidos.",

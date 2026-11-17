@@ -894,6 +894,169 @@ COMPLAINT_IDS="$COMPLAINT_ID" bin/rails runner '
 unset PULSE_TOKEN PULSE_TOKEN_2 PULSE_PASSWORD COMPLAINT_ID CATEGORY_ID COMPLAINT_IDS RESPONSE SUGGEST SIMILAR CREATE SUPPORT
 ```
 
+## Moderación de reclamos: filtro de lenguaje y límite diario
+
+`createComplaint` (solo residentes; un administrador sigue recibiendo `FORBIDDEN`) añade dos controles. Sin ellos el contrato no cambia.
+
+### Orden de las comprobaciones
+
+1. Sesión válida (`UNAUTHENTICATED`) y rol residente (`FORBIDDEN`).
+2. Tipos de los argumentos y categoría existente (`VALIDATION_ERROR` sobre `categoryId`).
+3. Texto válido: título y descripción no vacíos y dentro de su largo (`VALIDATION_ERROR` sobre `title` o `description`).
+4. Límite diario: `DAILY_LIMIT_REACHED`.
+5. Filtro de lenguaje: `INAPPROPRIATE_LANGUAGE`.
+6. Se crean el reclamo y el primer apoyo.
+
+Solo las solicitudes que llegan al paso 5 pueden registrar un incidente: un texto inválido, una categoría inexistente, un fallo de autenticación, un administrador o un cupo agotado nunca lo hacen.
+
+### Filtro de lenguaje
+
+Rechaza el reclamo si el título o la descripción contienen una expresión de la lista `config/moderation/offensive_terms.yml` (35 formas, pequeña y revisable; los cambios exigen reiniciar la aplicación).
+
+- Ignora mayúsculas, tildes, signos y espacios repetidos (la `ñ` es otra letra), comparando palabras completas: «idiotez» no coincide con «idiota». Las expresiones de varias palabras («hijo de puta») deben aparecer seguidas dentro del mismo campo.
+- No aplica la regla de plurales de las categorías: cada forma que se necesita (género y número) está escrita en la lista, de modo que lo que se bloquea es explícito y revisable.
+- La lista es conservadora a propósito: solo insultos dirigidos a personas, sin palabras de uso cotidiano (por ejemplo «perra», «basura» o «maldito» no están).
+
+**Qué no hace.** El filtro detecta expresiones de una lista; **no detecta intención, sarcasmo ni amenazas**, ni formas disfrazadas («i d i o t a», «idi0ta», «idiotaaa») ni insultos que no estén listados. Tampoco distingue una cita o una denuncia de un insulto: un reclamo legítimo como «el vecino me llamó idiota» **se rechaza**. Por eso se guarda el texto rechazado, para revisar falsos positivos. `suggestedCategory` y `similarComplaints` no usan el filtro ni registran incidentes.
+
+**Respuesta.** `INAPPROPRIATE_LANGUAGE` con el formato de errores de siempre. `extensions.details` indica los campos (`{"description": ["inappropriate_language"]}`), nunca la expresión detectada ni el texto, de modo que se puede corregir sin repetir contenido ofensivo.
+
+**Incidente.** Cada ejecución rechazada registra un único incidente en `moderation_incidents` (aunque coincidan varias expresiones o ambos campos): comunidad y usuario del autor, `context` (`complaint_title`, `complaint_description` o `complaint_title_and_description`), las expresiones de la lista que coincidieron y el texto de los campos que activaron el filtro. No se vincula a ningún reclamo ni se guarda si el intento era anónimo, y no se crean reclamo, apoyo, historial ni eventos de uso. No hay consultas ni tipos GraphQL de incidentes.
+
+**Persistencia.** El incidente se escribe en la misma transacción que decide el rechazo, esa transacción se confirma y solo entonces se responde `INAPPROPRIATE_LANGUAGE`: nunca se pierde por un rollback y no hay escrituras parciales. Si no se puede guardar el incidente, no se publica nada y la respuesta es un error interno genérico (no `INAPPROPRIATE_LANGUAGE`).
+
+### Límite diario
+
+Cada residente puede crear **3 reclamos por día calendario en America/Santiago** (constante `Complaint::DAILY_LIMIT`). Se cuentan todos los reclamos creados por el usuario ese día, también los ocultos, resueltos y anónimos. Un intento rechazado (filtro, validación) no consume cupo. No se limitan las lecturas, los apoyos ni la gestión administrativa.
+
+- El día se calcula con fechas de Santiago (`ReportPeriod`), sin asumir 24 horas: el 6 de septiembre de 2026 dura 23 horas y el 4 de abril de 2026, 25.
+- La solicitud bloquea la fila del usuario (`FOR NO KEY UPDATE`) y lee la hora **después** de obtener el bloqueo, así una espera que cruce la medianoche usa el día nuevo. Las solicitudes concurrentes del mismo usuario se serializan y nunca superan el cupo; las de otros usuarios no se bloquean. El bloqueo no choca con apoyos ni con la gestión del administrador.
+- Error `DAILY_LIMIT_REACHED`: «Alcanzaste el límite de 3 reclamos por día. Podrás publicar de nuevo mañana.» con `extensions.details` `{"limit": 3, "resetsAt": "<inicio del día siguiente en Santiago>"}`.
+
+### Privacidad, logs y retención
+
+- El texto rechazado no aparece en la respuesta ni en los logs: `query` y `variables` se filtran en el log HTTP y el INSERT del incidente se ejecuta dentro de `ApplicationRecord.without_sql_logging`. Si ese INSERT falla, el error de la base (cuyo mensaje incluye la fila con el texto) se descarta: se registra solo su clase y se lanza un error genérico sin causa. Las pruebas lo comprueban en la respuesta, el log SQL, el log de la excepción y su cadena de causas, con una restricción que solo existe dentro de la prueba y se revierte con ella.
+- **El texto de los reclamos aceptados no está protegido en el log SQL** (en desarrollo y test el `INSERT` del reclamo lo muestra): es contenido público para la comunidad y no se silencia.
+- **Retención:** a los 30 días se elimina el texto rechazado (`content`) y se conservan las filas con comunidad, usuario, contexto, expresiones y fecha para los incrementos siguientes. La tarea es explícita, idempotente y se ejecuta a mano:
+
+  ```bash
+  bin/rails moderation:purge_rejected_content
+  ```
+
+  Actúa sobre **todos** los incidentes de la base que tengan 30 días o más. **Que exista la tarea no significa que esté programada:** nada la ejecuta automáticamente (no hay planificador en el proyecto); alguien debe lanzarla periódicamente.
+
+### Ejemplos con curl y Ruby
+
+Requieren `curl` y Ruby, el servidor levantado (`bin/rails server`) y la base de desarrollo con los seeds. Crean datos **temporales propios** (una comunidad y un residente con contraseña aleatoria que nunca se imprime) y el último bloque borra solo eso. Usa las funciones `pretty` y `gql` de la sección de reclamos.
+
+```bash
+export PULSE_URL=http://localhost:3000/graphql
+export PULSE_PASSWORD="$(ruby -rsecurerandom -e 'puts SecureRandom.hex(12)')"
+pretty() { ruby -rjson -e 'puts JSON.pretty_generate(JSON.parse(STDIN.read))'; }
+gql() {
+  ruby -rjson -e 'puts JSON.generate(query: ARGV[0], variables: ARGV[1].to_s.empty? ? {} : JSON.parse(ARGV[1]))' "$1" "$2" \
+    | curl -sS "$PULSE_URL" -H 'Content-Type: application/json' -H "Authorization: Bearer ${3:-$PULSE_TOKEN}" --data @-
+}
+errors_of() { ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("errors", []).map { |e| e.dig("extensions", "code") }.inspect'; }
+read -r BUILDING_ID USER_ID < <(bin/rails runner '
+  building = Building.create!(name: "Moderación demo (temporal)")
+  user = User.create!(building: building, name: "Residente temporal", email: "moderacion.demo@temporal.example", password: ENV.fetch("PULSE_PASSWORD"))
+  puts [ building.id, user.id ].join(" ")
+')
+SIGN_IN='mutation($email: String!, $password: String!) { signIn(email: $email, password: $password) { token } }'
+PULSE_TOKEN=$(gql "$SIGN_IN" "{\"email\":\"moderacion.demo@temporal.example\",\"password\":\"$PULSE_PASSWORD\"}" | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "signIn", "token")')
+CATEGORY_ID=$(gql 'query { categories { id } }' | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "categories", 0, "id")')
+CREATE='mutation($title: String!, $description: String!, $categoryId: ID!) {
+  createComplaint(title: $title, description: $description, categoryId: $categoryId) { complaint { id title supportsCount } }
+}'
+```
+
+**Reclamo válido** (1 de 3 del día):
+
+```bash
+gql "$CREATE" "{\"title\":\"Lámpara quemada\",\"description\":\"El pasillo del piso 2 queda a oscuras\",\"categoryId\":\"$CATEGORY_ID\"}" | pretty
+```
+
+**Texto rechazado.** La respuesta indica el campo y el código, no la expresión; no crea reclamo ni consume cupo. El `extensions` completo se muestra tal cual:
+
+```bash
+gql "$CREATE" "{\"title\":\"Aviso\",\"description\":\"El vecino es un idiota\",\"categoryId\":\"$CATEGORY_ID\"}" | pretty
+```
+
+**Límite diario.** Dos reclamos más completan los 3 del día (el rechazo anterior no contó) y el cuarto se rechaza:
+
+```bash
+for n in 2 3; do
+  gql "$CREATE" "{\"title\":\"Reclamo $n\",\"description\":\"Detalle $n\",\"categoryId\":\"$CATEGORY_ID\"}" | errors_of
+done
+gql "$CREATE" "{\"title\":\"Reclamo 4\",\"description\":\"Detalle 4\",\"categoryId\":\"$CATEGORY_ID\"}" | pretty
+```
+
+**Ruby** (sin `curl`): el mismo rechazo con `Net::HTTP`. Con el cupo agotado el cupo gana al filtro (`DAILY_LIMIT_REACHED`, sin incidente), así que se ve el código que corresponda:
+
+```bash
+PULSE_TOKEN="$PULSE_TOKEN" CATEGORY_ID="$CATEGORY_ID" ruby -rnet/http -rjson -ruri -e '
+  uri = URI(ENV.fetch("PULSE_URL"))
+  query = "mutation($title: String!, $description: String!, $categoryId: ID!) { createComplaint(title: $title, description: $description, categoryId: $categoryId) { complaint { id } } }"
+  request = Net::HTTP::Post.new(uri, "Content-Type" => "application/json", "Authorization" => "Bearer #{ENV.fetch("PULSE_TOKEN")}")
+  request.body = JSON.generate(query: query, variables: { title: "Aviso", description: "El vecino es un idiota", categoryId: ENV.fetch("CATEGORY_ID") })
+  response = Net::HTTP.start(uri.hostname, uri.port) { |http| http.request(request) }
+  puts JSON.parse(response.body).fetch("errors").map { |error| error.dig("extensions", "code") }.inspect
+'
+```
+
+**Incidentes del usuario temporal** (solo contexto y expresiones; el texto no se imprime):
+
+```bash
+USER_ID="$USER_ID" bin/rails runner '
+  ModerationIncident.where(user_id: ENV.fetch("USER_ID")).order(:id).each do |incident|
+    puts "#{incident.context} #{incident.flagged_terms.inspect} texto=#{incident.content.present? ? "guardado" : "vacío"}"
+  end
+'
+```
+
+**Limpieza.** Cierra la sesión y borra solo los registros temporales de arriba (incidentes, apoyos, reclamos, sesiones, usuario y comunidad). Es un borrado manual pensado únicamente para la base de desarrollo:
+
+```bash
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN" | pretty
+USER_ID="$USER_ID" BUILDING_ID="$BUILDING_ID" bin/rails runner '
+  user = User.find(ENV.fetch("USER_ID"))
+  raise "no es el usuario temporal" unless user.email == "moderacion.demo@temporal.example"
+  ids = Complaint.where(user_id: user.id).pluck(:id)
+  puts "apoyos borrados: #{ComplaintSupport.where(complaint_id: ids).delete_all}"
+  puts "reclamos borrados: #{Complaint.where(id: ids).delete_all}"
+  puts "incidentes borrados: #{ModerationIncident.where(user_id: user.id).delete_all}"
+  puts "sesiones borradas: #{AuthToken.where(user_id: user.id).delete_all}"
+  user.delete
+  Building.find(ENV.fetch("BUILDING_ID")).delete
+'
+unset PULSE_TOKEN PULSE_PASSWORD BUILDING_ID USER_ID CATEGORY_ID CREATE SIGN_IN
+```
+
+**Retención en una base temporal dedicada.** La tarea actúa sobre toda la base, así que esta demostración **no usa la base de desarrollo**: crea y borra una base propia (`community_pulse_retention_demo`) y comprueba su nombre antes de borrarla.
+
+```bash
+export DATABASE_URL=postgresql:///community_pulse_retention_demo RAILS_ENV=test
+bin/rails db:create db:schema:load
+bin/rails runner '
+  puts "base: #{ActiveRecord::Base.connection_db_config.database}"
+  building = Building.create!(name: "Retención demo")
+  user = User.create!(building: building, name: "Residente", email: "retencion@temporal.example", password: SecureRandom.hex(12))
+  [ [ 31, "viejo" ], [ 30, "pasado el corte" ], [ 29, "reciente" ] ].each do |days, label|
+    time = days.days.ago - 1.minute
+    ModerationIncident.create!(building: building, user: user, context: "complaint_description", flagged_terms: [ "idiota" ], content: "texto #{label}", created_at: time, updated_at: time)
+  end
+'
+bin/rails moderation:purge_rejected_content
+bin/rails moderation:purge_rejected_content   # repetirla no cambia nada
+bin/rails runner '
+  ModerationIncident.order(:id).each { |incident| puts "#{incident.created_at.to_date} #{incident.flagged_terms.inspect} texto=#{incident.content.inspect}" }
+'
+bin/rails runner 'puts "se borrará: #{ActiveRecord::Base.connection_db_config.database}"'
+bin/rails db:drop
+unset DATABASE_URL RAILS_ENV
+```
+
 ## Decisiones de modelo
 
 - **Comunidad del usuario inmutable.** `User.building_id` es de solo lectura (`attr_readonly`) después de crear el registro. Los reclamos, apoyos, incidentes, sanciones y eventos validan que sus usuarios pertenezcan a la misma comunidad; si un usuario cambiara de comunidad, esos registros quedarían incoherentes. En la versión de Rails instalada, intentar asignar `building_id` o `building` a un usuario persistido lanza `ActiveRecord::ReadonlyAttributeError`, y `update_column`/`update_columns` lanzan `ActiveRecord::ActiveRecordError`. En todos los casos la comunidad guardada no cambia.

@@ -19,7 +19,6 @@
 class CategorySuggester
   MIN_BASE_LENGTH = 3
   PLURAL_SUFFIXES = %w[s es].freeze
-  ENYE_PLACEHOLDER = "\u0001"
 
   class << self
     # Returns the suggested Category or nil.
@@ -38,9 +37,7 @@ class CategorySuggester
 
     # Lower case, accents removed (ñ kept), split into letter/digit tokens.
     def tokenize(text)
-      text.to_s.unicode_normalize(:nfc).downcase
-          .gsub("ñ", ENYE_PLACEHOLDER).unicode_normalize(:nfd).gsub(/\p{Mn}/, "").gsub(ENYE_PLACEHOLDER, "ñ")
-          .scan(/[\p{L}\p{N}]+/)
+      TextTokenizer.tokenize(text)
     end
 
     def same_word?(left, right)

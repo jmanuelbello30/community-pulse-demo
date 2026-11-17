@@ -50,7 +50,7 @@ class GraphqlAdminUpdateComplaintStatusTest < ActionDispatch::IntegrationTest
       Complaint::STATUSES.each_key do |to|
         next if from == to
 
-        complaint = open_complaint(title: "#{from} to #{to}")
+        complaint = create_published_complaint(user: @resident, category: @category, title: "#{from} to #{to}", description: "Water everywhere")
         complaint.update!(status: from)
         result = payload(update_status(complaint, to.to_s.upcase))
 
