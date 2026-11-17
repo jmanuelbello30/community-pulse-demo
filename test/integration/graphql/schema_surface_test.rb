@@ -2,7 +2,7 @@ require "test_helper"
 
 class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
   test "root fields are limited to the real entry points" do
-    assert_equal [ "categories", "complaint", "complaints", "me" ], CommunityPulseSchema.query.fields.keys.sort
+    assert_equal [ "assemblyReport", "categories", "complaint", "complaintStats", "complaints", "me" ], CommunityPulseSchema.query.fields.keys.sort
     assert_equal [ "createComplaint", "signIn", "signOut", "supportComplaint" ], CommunityPulseSchema.mutation.fields.keys.sort
   end
 
@@ -47,6 +47,32 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
 
     assert(root_fields.all? { |field| field.is_a?(Types::RootField) })
     assert_equal [ "signIn" ], root_fields.reject(&:authenticated?).map(&:graphql_name)
+  end
+
+  test "only the report fields are admin-only" do
+    admin_only = CommunityPulseSchema.query.fields.values.select(&:admin_only?).map(&:graphql_name)
+
+    assert_equal [ "assemblyReport", "complaintStats" ], admin_only.sort
+    assert_empty CommunityPulseSchema.mutation.fields.values.select(&:admin_only?)
+  end
+
+  test "report types never reach User, authors or supporters" do
+    [ Types::ComplaintStatsType, Types::AssemblyReportType ].each do |root|
+      reachable = reachable_object_types_from(root).map(&:graphql_name)
+
+      assert_not_includes reachable, "User"
+      assert_not_includes reachable, "ComplaintAuthor"
+      assert_not_includes reachable, "Complaint"
+      assert_not_includes reachable, "ComplaintSupport"
+    end
+    assert_equal [ "affectedCount", "anonymous", "category", "createdAt", "id", "status", "title" ],
+                 Types::RankedComplaintType.fields.keys.sort
+  end
+
+  test "report arguments are limited to the period and the ranking size" do
+    [ "complaintStats", "assemblyReport" ].each do |name|
+      assert_equal [ "from", "to", "topLimit" ], CommunityPulseSchema.query.fields.fetch(name).arguments.keys.sort
+    end
   end
 
   test "generator entry points were removed" do

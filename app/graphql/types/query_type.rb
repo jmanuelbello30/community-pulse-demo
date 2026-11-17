@@ -45,5 +45,47 @@ module Types
       found = Complaint.visible_in(context[:current_user].building_id).includes(:category, :user).find_by(id: Ids.parse(id))
       found || raise(Errors.not_found)
     end
+
+    field :complaint_stats, Types::ComplaintStatsType, null: false, admin_only: true,
+      description: "Statistics of the visible complaints of the admin's community created in the period." do
+      argument :from, GraphQL::Types::ISO8601Date, required: false, description: "First day (America/Santiago). Defaults per the README."
+      argument :to, GraphQL::Types::ISO8601Date, required: false, description: "Last day (America/Santiago). Defaults to today."
+      argument :top_limit, Integer, required: false, default_value: ComplaintReport::DEFAULT_TOP_LIMIT,
+        description: "Size of the ranking, 1 to #{ComplaintReport::MAX_TOP_LIMIT}."
+    end
+
+    def complaint_stats(from: nil, to: nil, top_limit: nil)
+      build_report(from: from, to: to, top_limit: top_limit)
+    end
+
+    field :assembly_report, Types::AssemblyReportType, null: false, admin_only: true,
+      description: "Printable-ready summary for the assembly, from the same figures as complaintStats." do
+      argument :from, GraphQL::Types::ISO8601Date, required: false, description: "First day (America/Santiago). Defaults per the README."
+      argument :to, GraphQL::Types::ISO8601Date, required: false, description: "Last day (America/Santiago). Defaults to today."
+      argument :top_limit, Integer, required: false, default_value: ComplaintReport::DEFAULT_TOP_LIMIT,
+        description: "Size of the prioritized list, 1 to #{ComplaintReport::MAX_TOP_LIMIT}."
+    end
+
+    def assembly_report(from: nil, to: nil, top_limit: nil)
+      build_report(from: from, to: to, top_limit: top_limit)
+    end
+
+    private
+
+    # The community always comes from the authenticated administrator.
+    def build_report(from:, to:, top_limit:)
+      top_limit ||= ComplaintReport::DEFAULT_TOP_LIMIT
+      unless top_limit.between?(1, ComplaintReport::MAX_TOP_LIMIT)
+        raise Errors.validation("topLimit" => [ "out_of_range" ])
+      end
+
+      ComplaintReport.new(
+        building_id: context[:current_user].building_id,
+        period: ReportPeriod.new(from: from, to: to),
+        top_limit: top_limit
+      )
+    rescue ReportPeriod::InvalidError => e
+      raise Errors.invalid_period(e.reason)
+    end
   end
 end

@@ -8,8 +8,11 @@ module Types
   # BaseField and are not checked individually: they are reachable only through
   # a root field that was already authorized.
   class RootField < BaseField
-    def initialize(*args, authenticated: true, **kwargs, &block)
+    # +admin_only+ additionally requires the admin role, checked after the
+    # session so an anonymous request still gets UNAUTHENTICATED.
+    def initialize(*args, authenticated: true, admin_only: false, **kwargs, &block)
       @authenticated = authenticated
+      @admin_only = admin_only
       super(*args, **kwargs, &block)
     end
 
@@ -17,8 +20,13 @@ module Types
       @authenticated
     end
 
+    def admin_only?
+      @admin_only
+    end
+
     def resolve(object, args, query_ctx)
       raise Errors.unauthenticated if authenticated? && query_ctx[:current_user].nil?
+      raise Errors.admin_required if admin_only? && !query_ctx[:current_user]&.admin?
 
       super
     end

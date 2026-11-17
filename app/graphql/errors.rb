@@ -33,6 +33,21 @@ module Errors
     )
   end
 
+  def self.admin_required
+    GraphQL::ExecutionError.new(
+      "Solo los administradores pueden consultar esta información.",
+      extensions: { code: "FORBIDDEN" }
+    )
+  end
+
+  # +reason+ is "inverted" or "too_long".
+  def self.invalid_period(reason)
+    GraphQL::ExecutionError.new(
+      "El período indicado no es válido.",
+      extensions: { code: "INVALID_PERIOD", details: { reason: reason.to_s } }
+    )
+  end
+
   # +details+ maps an argument name to Rails error types, e.g. { "title" => ["blank"] }.
   def self.validation(details)
     GraphQL::ExecutionError.new(

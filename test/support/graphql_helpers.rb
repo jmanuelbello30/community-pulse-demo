@@ -40,6 +40,35 @@ module GraphqlHelpers
   GRAPHQL
   CATEGORIES_QUERY = "query { categories { id name slug } }".freeze
 
+  PERIOD_FIELDS = "period { from to timeZone days }".freeze
+  STATUS_COUNT_FIELDS = "status count".freeze
+  CATEGORY_COUNT_FIELDS = "category { id name slug } count".freeze
+  RANKED_COMPLAINT_FIELDS = "id title status anonymous createdAt affectedCount category { id name slug }".freeze
+  COMPLAINT_STATS_QUERY = <<~GRAPHQL.freeze
+    query($from: ISO8601Date, $to: ISO8601Date, $topLimit: Int) {
+      complaintStats(from: $from, to: $to, topLimit: $topLimit) {
+        #{PERIOD_FIELDS}
+        totalComplaints supportsSum
+        byStatus { #{STATUS_COUNT_FIELDS} }
+        byCategory { #{CATEGORY_COUNT_FIELDS} }
+        weekly { weekStart weekEnd count }
+        topComplaints { #{RANKED_COMPLAINT_FIELDS} }
+      }
+    }
+  GRAPHQL
+  ASSEMBLY_REPORT_QUERY = <<~GRAPHQL.freeze
+    query($from: ISO8601Date, $to: ISO8601Date, $topLimit: Int) {
+      assemblyReport(from: $from, to: $to, topLimit: $topLimit) {
+        community { id name }
+        #{PERIOD_FIELDS}
+        generatedAt totalComplaints
+        statusTotals { #{STATUS_COUNT_FIELDS} }
+        categories { #{CATEGORY_COUNT_FIELDS} }
+        prioritizedComplaints { #{RANKED_COMPLAINT_FIELDS} }
+      }
+    }
+  GRAPHQL
+
   # Posts a GraphQL operation as JSON and returns the parsed response body.
   # The HTTP status stays available through assert_response.
   def graphql_post(query, variables: nil, token: nil, headers: {}, operation_name: nil)

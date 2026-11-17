@@ -348,6 +348,202 @@ COMPLAINT_IDS="$COMPLAINT_ID $ANONYMOUS_ID" bin/rails runner '
 unset PULSE_TOKEN PULSE_TOKEN_2 PULSE_PASSWORD COMPLAINT_ID ANONYMOUS_ID CATEGORY_ID COMPLAINT_IDS RESPONSE
 ```
 
+## Estadísticas y reporte de asamblea por GraphQL
+
+Solo los **administradores** consultan `complaintStats` (panel) y `assemblyReport` (resumen listo para imprimir). Ambos calculan sus cifras con el mismo código (`ComplaintReport`), así que los totales coinciden. La interfaz imprimible y la exportación no existen todavía: por ahora el reporte se entrega como datos.
+
+### Contrato
+
+```graphql
+type Query {
+  complaintStats(from: ISO8601Date, to: ISO8601Date, topLimit: Int = 10): ComplaintStats!
+  assemblyReport(from: ISO8601Date, to: ISO8601Date, topLimit: Int = 10): AssemblyReport!
+}
+
+type ReportPeriod    { from: ISO8601Date!  to: ISO8601Date!  timeZone: String!  days: Int! }
+type StatusCount     { status: ComplaintStatus!  count: Int! }
+type CategoryCount   { category: Category!  count: Int! }
+type WeeklyCount     { weekStart: ISO8601Date!  weekEnd: ISO8601Date!  count: Int! }
+type RankedComplaint {
+  id: ID!  title: String!  category: Category!  status: ComplaintStatus!
+  anonymous: Boolean!  createdAt: ISO8601DateTime!  affectedCount: Int!
+}
+
+type ComplaintStats {
+  period: ReportPeriod!
+  totalComplaints: Int!
+  supportsSum: Int!
+  byStatus: [StatusCount!]!
+  byCategory: [CategoryCount!]!
+  weekly: [WeeklyCount!]!
+  topComplaints: [RankedComplaint!]!
+}
+type AssemblyReport {
+  community: Building!
+  period: ReportPeriod!
+  generatedAt: ISO8601DateTime!
+  totalComplaints: Int!
+  statusTotals: [StatusCount!]!
+  categories: [CategoryCount!]!
+  prioritizedComplaints: [RankedComplaint!]!
+}
+```
+
+`RankedComplaint` no tiene `author`, `description` ni ningún camino a `User`, a la unidad o a quienes apoyaron. Los reclamos anónimos cuentan igual que los demás en todas las cifras; su identidad nunca aparece.
+
+### Acceso y errores
+
+Los errores llegan con HTTP 200 y un `extensions.code` estable:
+
+| Código | Cuándo ocurre |
+|---|---|
+| `UNAUTHENTICATED` | Falta una sesión válida (ausente, vencida o revocada) |
+| `FORBIDDEN` | Un residente consulta el panel o el reporte |
+| `INVALID_PERIOD` | Período invertido (`details.reason = "inverted"`) o de más de 366 días (`"too_long"`) |
+| `VALIDATION_ERROR` | `topLimit` fuera de 1 a 50: `{"topLimit": ["out_of_range"]}` |
+
+Una fecha mal formada (`"2026-13-40"`, `"hola"`) la rechaza el escalar `ISO8601Date` con el error estándar de GraphQL, sin código propio y antes de ejecutar la consulta. Por eso una petición sin sesión que además trae una fecha mal formada recibe ese error y no `UNAUTHENTICATED`; no se filtra ningún dato. Con fechas válidas, primero se comprueban la sesión y el rol y después el período.
+
+La comunidad sale siempre del administrador autenticado: ningún argumento permite elegir otra. Se incluyen solo los reclamos **visibles** (`Complaint.visible_in`); los ocultos quedan fuera de todas las cifras y listas.
+
+### Período y zona horaria
+
+`from` y `to` son días de calendario, ambos **incluidos**, interpretados en `America/Santiago`. La respuesta devuelve el período efectivo y la zona en `period`.
+
+| Argumentos | Período efectivo |
+|---|---|
+| ninguno | los últimos 90 días, hoy incluido (`to` = hoy, `from` = hoy − 89) |
+| solo `from` | de `from` hasta hoy |
+| solo `to` | los 90 días que terminan en `to` (`from` = `to` − 89) |
+| ambos | los indicados |
+
+- **Hoy** se calcula en America/Santiago, no en UTC: a las 22:30 del 15 de junio en Santiago ya es 16 de junio en UTC, pero "hoy" sigue siendo el 15.
+- Se acepta cualquier fecha, también futura (devuelve ceros). Se rechaza `from > to` y los períodos de más de **366 días** contando ambos extremos (`INVALID_PERIOD`). Con solo `from` anterior a hoy − 365 días el período también excede el máximo.
+- Se filtra por `created_at` del reclamo con el intervalo `[inicio local de from, inicio local del día siguiente a to)`, con el fin excluido. Un reclamo de las 23:59:59 de `to` entra; uno de las 00:00:00 del día siguiente no. Los días de cambio de horario (25 y 23 horas) quedan bien delimitados: el 4 de abril de 2026 dura 25 horas y el 6 de septiembre de 2026, 23.
+- `complaints.created_at` es `timestamp without time zone` y guarda UTC. La agrupación semanal lo lee como UTC y lo convierte a America/Santiago (`(created_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/Santiago'`); el filtro compara con los mismos instantes. `config.time_zone` de Rails no cambia.
+
+### Definiciones de las métricas
+
+Todas se calculan sobre los reclamos visibles de la comunidad creados dentro del período.
+
+| Métrica | Definición |
+|---|---|
+| `totalComplaints` | **Número de reclamos.** Cantidad de filas, anónimos incluidos. |
+| `affectedCount` (por reclamo) | **Afectados por reclamo:** apoyos únicos del reclamo, su autor incluido (`supports_count`). Cada residente cuenta una vez por reclamo. |
+| `supportsSum` | **Suma de apoyos entre reclamos:** suma de `supports_count`. Un residente que apoya varios reclamos se cuenta **una vez por cada reclamo**, así que **no equivale a residentes únicos**. |
+| `byStatus` / `statusTotals` | Reclamos por **estado actual** al consultar, entre los creados en el período. Siempre trae los cuatro estados (`NEW`, `IN_REVIEW`, `IN_PROGRESS`, `RESOLVED`), con 0 si no hay. No hay historial de estados. |
+| `byCategory` / `categories` | Reclamos por categoría. Incluye todo el catálogo global, con 0 en las categorías sin reclamos. Orden: cantidad descendente, luego nombre e id ascendentes. |
+| `weekly` | Reclamos creados por semana de lunes a domingo en America/Santiago. Incluye las semanas sin reclamos, con 0. La primera y la última semana se acotan al período (`weekStart` = el mayor entre el lunes y `from`; `weekEnd` = el menor entre el domingo y `to`). |
+| `topComplaints` / `prioritizedComplaints` | Reclamos con más apoyos primero. Desempate: `created_at` descendente y luego `id` descendente. |
+
+**Semanas parciales.** Un período de 366 días que empieza en domingo abarca **54 semanas**: la primera y la última tienen un solo día. Los conteos de las semanas siempre suman `totalComplaints`.
+
+`topLimit` define el tamaño del ranking: de 1 a 50, 10 por defecto. Un valor fuera de rango se rechaza; `null` equivale a no indicarlo. Las consultas son agregaciones en PostgreSQL (estados, categorías, semanas) más el ranking con precarga de categorías, de modo que su número no crece con la cantidad de reclamos.
+
+### Ejemplos con curl y Ruby
+
+Requieren la base de desarrollo con los seeds y el servidor levantado (`bin/rails server`). Solo **leen** datos; abren sesiones del administrador y el último bloque las cierra. El comando `gql` es el mismo de la sección de reclamos.
+
+```bash
+export PULSE_URL=http://localhost:3000/graphql
+export PULSE_PASSWORD=demo-pulse-2026
+pretty() { ruby -rjson -e 'puts JSON.pretty_generate(JSON.parse(STDIN.read))'; }
+gql() {
+  ruby -rjson -e 'puts JSON.generate(query: ARGV[0], variables: ARGV[1].to_s.empty? ? {} : JSON.parse(ARGV[1]))' "$1" "$2" \
+    | curl -sS "$PULSE_URL" -H 'Content-Type: application/json' -H "Authorization: Bearer ${3:-$PULSE_TOKEN}" --data @-
+}
+token_of() { ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "signIn", "token")'; }
+SIGN_IN='mutation($email: String!, $password: String!) { signIn(email: $email, password: $password) { token } }'
+PULSE_TOKEN=$(gql "$SIGN_IN" "{\"email\":\"marcos.vidal@demo.example\",\"password\":\"$PULSE_PASSWORD\"}" | token_of)
+PULSE_TOKEN_RESIDENT=$(gql "$SIGN_IN" "{\"email\":\"ana.morales@demo.example\",\"password\":\"$PULSE_PASSWORD\"}" | token_of)
+```
+
+**Panel** con el período por defecto (últimos 90 días) y con un período explícito de dos semanas:
+
+```bash
+STATS='query($from: ISO8601Date, $to: ISO8601Date, $topLimit: Int) {
+  complaintStats(from: $from, to: $to, topLimit: $topLimit) {
+    period { from to timeZone days }
+    totalComplaints supportsSum
+    byStatus { status count }
+    byCategory { category { name } count }
+    weekly { weekStart weekEnd count }
+    topComplaints { id title status anonymous affectedCount category { name } }
+  }
+}'
+gql "$STATS" '{}' | pretty
+FROM=$(date -d '27 days ago' +%F); TO=$(date +%F)   # los seeds son recientes: se usan fechas relativas a hoy
+gql "$STATS" "{\"from\":\"$FROM\",\"to\":\"$TO\",\"topLimit\":3}" | pretty
+```
+
+**Reporte de asamblea** del mismo período:
+
+```bash
+REPORT='query($from: ISO8601Date, $to: ISO8601Date, $topLimit: Int) {
+  assemblyReport(from: $from, to: $to, topLimit: $topLimit) {
+    community { name }
+    period { from to timeZone days }
+    generatedAt totalComplaints
+    statusTotals { status count }
+    categories { category { name } count }
+    prioritizedComplaints { title status affectedCount category { name } }
+  }
+}'
+gql "$REPORT" "{\"from\":\"$FROM\",\"to\":\"$TO\",\"topLimit\":5}" | pretty
+```
+
+**Errores:** un residente (`FORBIDDEN`), un período invertido y uno excesivo (`INVALID_PERIOD`) y un `topLimit` fuera de rango:
+
+```bash
+gql "$STATS" '{}' "$PULSE_TOKEN_RESIDENT" | pretty
+gql "$STATS" '{"from":"2026-06-12","to":"2026-06-11"}' | pretty
+gql "$STATS" '{"from":"2026-01-01","to":"2027-01-02"}' | pretty
+gql "$STATS" '{"topLimit":51}' | pretty
+```
+
+**Ruby** (sin dependencias; inicia sesión, consulta el panel y cierra la sesión):
+
+```ruby
+require "date"
+require "json"
+require "net/http"
+
+uri = URI(ENV.fetch("PULSE_URL", "http://localhost:3000/graphql"))
+
+post = lambda do |query, variables = {}, token = nil|
+  request = Net::HTTP::Post.new(uri, "Content-Type" => "application/json")
+  request["Authorization"] = "Bearer #{token}" if token
+  request.body = JSON.generate(query: query, variables: variables)
+  JSON.parse(Net::HTTP.start(uri.host, uri.port) { |http| http.request(request) }.body)
+end
+
+sign_in = "mutation($email: String!, $password: String!) { signIn(email: $email, password: $password) { token } }"
+token = post.call(sign_in, { email: "marcos.vidal@demo.example", password: ENV.fetch("PULSE_PASSWORD") })
+            .dig("data", "signIn", "token")
+
+stats = post.call(<<~GRAPHQL, { from: (Date.today - 27).iso8601, to: Date.today.iso8601 }, token)
+  query($from: ISO8601Date, $to: ISO8601Date) {
+    complaintStats(from: $from, to: $to) {
+      period { from to timeZone days }
+      totalComplaints supportsSum
+      byStatus { status count }
+      weekly { weekStart weekEnd count }
+    }
+  }
+GRAPHQL
+puts JSON.pretty_generate(stats)
+
+post.call("mutation { signOut { success } }", {}, token)
+```
+
+**Limpieza.** Cierra las sesiones abiertas arriba. Estos ejemplos no crean reclamos ni otros datos:
+
+```bash
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN" | pretty
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN_RESIDENT" | pretty
+unset PULSE_TOKEN PULSE_TOKEN_RESIDENT PULSE_PASSWORD
+```
+
 ## Decisiones de modelo
 
 - **Comunidad del usuario inmutable.** `User.building_id` es de solo lectura (`attr_readonly`) después de crear el registro. Los reclamos, apoyos, incidentes, sanciones y eventos validan que sus usuarios pertenezcan a la misma comunidad; si un usuario cambiara de comunidad, esos registros quedarían incoherentes. En la versión de Rails instalada, intentar asignar `building_id` o `building` a un usuario persistido lanza `ActiveRecord::ReadonlyAttributeError`, y `update_column`/`update_columns` lanzan `ActiveRecord::ActiveRecordError`. En todos los casos la comunidad guardada no cambia.
