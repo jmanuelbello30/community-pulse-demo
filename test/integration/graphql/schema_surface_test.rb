@@ -2,8 +2,44 @@ require "test_helper"
 
 class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
   test "root fields are limited to the real entry points" do
-    assert_equal [ "me" ], CommunityPulseSchema.query.fields.keys
-    assert_equal [ "signIn", "signOut" ], CommunityPulseSchema.mutation.fields.keys.sort
+    assert_equal [ "categories", "complaint", "complaints", "me" ], CommunityPulseSchema.query.fields.keys.sort
+    assert_equal [ "createComplaint", "signIn", "signOut", "supportComplaint" ], CommunityPulseSchema.mutation.fields.keys.sort
+  end
+
+  test "User is reachable only from Query.me and SignInPayload.user" do
+    user_fields = object_types.flat_map do |type|
+      type.fields.values.select { |field| field.type.unwrap == Types::UserType }.map { |field| "#{type.graphql_name}.#{field.graphql_name}" }
+    end
+
+    assert_equal [ "Query.me", "SignInPayload.user" ], user_fields.sort
+  end
+
+  test "Complaint reaches neither User nor any supporter identity" do
+    reachable = reachable_object_types_from(Types::ComplaintType).map(&:graphql_name)
+
+    assert_equal [ "Category", "Complaint", "ComplaintAuthor" ], reachable.sort
+    assert_not_includes reachable, "User"
+    assert_not_includes reachable, "ComplaintSupport"
+    assert_equal [ "anonymous", "author", "category", "createdAt", "description", "id", "status", "supportsCount", "title" ],
+                 Types::ComplaintType.fields.keys.sort
+    assert_equal [ "name", "unit" ], Types::ComplaintAuthorType.fields.keys.sort
+  end
+
+  test "complaint mutation payloads expose only the complaint" do
+    [ "CreateComplaintPayload", "SupportComplaintPayload" ].each do |payload|
+      body = graphql_post("query { __type(name: \"#{payload}\") { fields { name } } }")
+
+      assert_equal [ "complaint" ], body.dig("data", "__type", "fields").map { |field| field["name"] }
+    end
+  end
+
+  test "complaint mutations accept only client-controlled arguments" do
+    arguments = lambda do |mutation|
+      CommunityPulseSchema.mutation.fields.fetch(mutation).arguments.keys.sort
+    end
+
+    assert_equal [ "anonymous", "categoryId", "description", "title" ], arguments.("createComplaint")
+    assert_equal [ "complaintId" ], arguments.("supportComplaint")
   end
 
   test "every root field requires authentication except signIn" do
@@ -46,5 +82,31 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
     body = graphql_post("query { __type(name: \"SignInPayload\") { fields { name } } }")
 
     assert_equal [ "expiresAt", "token", "user" ], body.dig("data", "__type", "fields").map { |field| field["name"] }.sort
+  end
+
+  private
+
+  # Every object type of the schema, excluding introspection types.
+  def object_types
+    CommunityPulseSchema.types.values.select do |type|
+      type.kind.object? && !type.graphql_name.start_with?("__")
+    end
+  end
+
+  # Object types reachable by following field return types, starting at +type+.
+  def reachable_object_types_from(type)
+    seen = {}
+    queue = [ type ]
+    until queue.empty?
+      current = queue.shift
+      next if seen.key?(current.graphql_name)
+
+      seen[current.graphql_name] = current
+      current.fields.each_value do |field|
+        target = field.type.unwrap
+        queue << target if target.kind.object?
+      end
+    end
+    seen.values
   end
 end

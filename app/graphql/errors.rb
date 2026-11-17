@@ -16,4 +16,35 @@ module Errors
       extensions: { code: "INVALID_CREDENTIALS" }
     )
   end
+
+  # One error for missing, hidden, other-community and malformed-ID complaints,
+  # so the response never reveals which case happened.
+  def self.not_found
+    GraphQL::ExecutionError.new(
+      "Reclamo no encontrado.",
+      extensions: { code: "NOT_FOUND" }
+    )
+  end
+
+  def self.forbidden
+    GraphQL::ExecutionError.new(
+      "Solo los residentes pueden realizar esta acción.",
+      extensions: { code: "FORBIDDEN" }
+    )
+  end
+
+  # +details+ maps an argument name to Rails error types, e.g. { "title" => ["blank"] }.
+  def self.validation(details)
+    GraphQL::ExecutionError.new(
+      "Los datos enviados no son válidos.",
+      extensions: { code: "VALIDATION_ERROR", details: details }
+    )
+  end
+
+  def self.invalid_pagination
+    GraphQL::ExecutionError.new(
+      "Los parámetros de paginación no son válidos.",
+      extensions: { code: "INVALID_PAGINATION" }
+    )
+  end
 end

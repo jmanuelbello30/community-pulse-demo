@@ -197,6 +197,157 @@ unset PULSE_TOKEN PULSE_PASSWORD RESPONSE
 
 Las sesiones vencidas no se eliminan automáticamente: sus filas se acumulan hasta que se implemente una limpieza.
 
+## Reclamos, apoyos y anonimato por GraphQL
+
+### Contrato
+
+```graphql
+type Query {
+  categories: [Category!]!
+  complaints(categoryId: ID, status: ComplaintStatus, first: Int, after: String, last: Int, before: String): ComplaintConnection!
+  complaint(id: ID!): Complaint!
+}
+type Mutation {
+  createComplaint(title: String!, description: String!, categoryId: ID!, anonymous: Boolean = false): CreateComplaintPayload!
+  supportComplaint(complaintId: ID!): SupportComplaintPayload!
+}
+type CreateComplaintPayload  { complaint: Complaint! }
+type SupportComplaintPayload { complaint: Complaint! }
+
+type Category { id: ID!  name: String!  slug: String! }
+enum ComplaintStatus { NEW  IN_REVIEW  IN_PROGRESS  RESOLVED }
+type Complaint {
+  id: ID!  title: String!  description: String!  status: ComplaintStatus!
+  anonymous: Boolean!  supportsCount: Int!  createdAt: ISO8601DateTime!
+  category: Category!
+  author: ComplaintAuthor            # null si anonymous es true
+}
+type ComplaintAuthor { name: String!  unit: String }
+```
+
+Todas las operaciones exigen sesión. Las palabras clave (`keywords`) de las categorías no se exponen.
+
+### Reglas
+
+- **Roles.** Solo los **residentes** crean reclamos y los apoyan; un administrador recibe `FORBIDDEN` (se comprueba antes de buscar el reclamo). Residentes y administradores consultan los reclamos visibles de **su** comunidad. `signIn` y `signOut` siguen disponibles para los administradores.
+- **Servidor decide.** `createComplaint` solo acepta `title`, `description`, `categoryId` y `anonymous`. El autor y la comunidad salen del usuario autenticado, el estado inicial es `NEW` y `supportsCount` empieza en 1. Cualquier otro argumento (`userId`, `buildingId`, `status`, `supportsCount`, `hiddenAt`…) falla en la validación de GraphQL y no escribe nada.
+- **Límites.** `title` hasta 150 caracteres y `description` hasta 2000, después de quitar espacios en los extremos. Se revisaron los seeds y los 40 reclamos de la base de desarrollo: ninguno se acerca al límite (máximos de 43 y 72 caracteres).
+- **IDs estrictos.** Un ID debe ser un entero positivo canónico. `"12abc"`, `" 12"`, `"12.0"` o `"-12"` nunca se interpretan como el reclamo 12.
+- **Ocultos.** Los reclamos ocultos no aparecen en el listado (tampoco para administradores) ni se pueden consultar o apoyar. Su gestión llega en un incremento posterior.
+- **Errores** (HTTP 200, mensaje en español y `extensions.code` estable):
+
+| Código | Cuándo ocurre |
+|---|---|
+| `UNAUTHENTICATED` | Falta una sesión válida |
+| `FORBIDDEN` | Un administrador intenta crear o apoyar un reclamo |
+| `NOT_FOUND` | Detalle o apoyo de un reclamo inexistente, oculto, de otra comunidad o con ID mal formado. **La respuesta es idéntica en los cuatro casos** |
+| `VALIDATION_ERROR` | Título o descripción vacíos o demasiado largos, o categoría inexistente. `extensions.details` indica el campo y el tipo de error: `{"title": ["too_long"]}`, `{"categoryId": ["not_found"]}` |
+| `INVALID_PAGINATION` | `first` o `last` negativos, o un cursor inválido |
+
+### Anonimato
+
+El autor siempre se guarda en la base. Si `anonymous` es `true`, `author` es `null` en consultas **y** en los payloads de las mutaciones, para cualquier usuario: otro residente, el propio autor y el administrador. Si es `false`, `author` solo contiene `name` y `unit`; no hay `id`, email ni rol. Los apoyos se exponen únicamente como número (`supportsCount`): no existe ningún campo que lleve a quienes apoyaron. `anonymous` es falso por defecto y el residente puede activarlo de forma voluntaria.
+
+### Apoyos y contador
+
+El autor cuenta como primer apoyo y cada residente apoya una sola vez. Repetir un apoyo devuelve éxito sin duplicarlo ni incrementar el contador.
+
+`supports_count` se mantiene de forma explícita, sin callbacks (los seeds escriben apoyos y contador por su cuenta y un callback los contaría dos veces). Por eso **toda escritura de apoyos de la aplicación debe pasar por `Complaint.open_for!` o `Complaint.support!`**, que cambian `complaint_supports` y `supports_count` juntos, dentro de una transacción. Crear un `ComplaintSupport` directamente deja el contador desfasado. El método interno `add_support_from!` es privado y exige estar dentro de esa transacción.
+
+- `open_for!` crea el reclamo y el primer apoyo del autor en una sola transacción; si falla cualquier escritura se revierte todo.
+- `support!` bloquea la fila del reclamo (`SELECT … FOR UPDATE`) antes de decidir, de modo que los reintentos y las solicitudes concurrentes se serializan. Incrementa el contador con un `UPDATE` atómico. El índice único `[complaint_id, user_id]` queda como última barrera.
+- Ambos métodos exigen un usuario residente (`Complaint::ResidentRequiredError`).
+
+### Listado y paginación
+
+Orden fijo `created_at` descendente y `id` descendente. Conexión estilo Relay (`first`/`after`, `last`/`before`, `nodes`, `pageInfo`) con 20 resultados por defecto y 50 como máximo: pedir más devuelve 50. Filtros opcionales por `categoryId` (una categoría desconocida o mal formada no coincide con nada) y por `status`. El listado carga categoría y autor con precarga, así que el número de consultas no crece con el tamaño de la página.
+
+**Limitación.** Los cursores son posiciones: si se crean reclamos entre dos páginas, la página siguiente puede repetir un elemento ya visto. Una paginación por clave `(created_at, id)` lo evitaría y queda como mejora posible.
+
+### Ejemplos con curl y Ruby
+
+Requieren `curl` y Ruby, y la base de desarrollo con los seeds (`bin/rails db:seed`). Los ejemplos **crean datos en esa base**; el último bloque borra solo lo que ellos crearon. Con el servidor levantado (`bin/rails server`), define las variables y dos funciones: `pretty` muestra JSON legible y `gql` envía una operación (el JSON lo arma Ruby, así las comillas del texto no importan).
+
+```bash
+export PULSE_URL=http://localhost:3000/graphql
+export PULSE_PASSWORD=demo-pulse-2026
+pretty() { ruby -rjson -e 'puts JSON.pretty_generate(JSON.parse(STDIN.read))'; }
+# uso: gql 'consulta' '{"variable":"valor"}' [token]   (por defecto usa $PULSE_TOKEN)
+gql() {
+  ruby -rjson -e 'puts JSON.generate(query: ARGV[0], variables: ARGV[1].to_s.empty? ? {} : JSON.parse(ARGV[1]))' "$1" "$2" \
+    | curl -sS "$PULSE_URL" -H 'Content-Type: application/json' -H "Authorization: Bearer ${3:-$PULSE_TOKEN}" --data @-
+}
+token_of() { ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "signIn", "token")'; }
+SIGN_IN='mutation($email: String!, $password: String!) { signIn(email: $email, password: $password) { token } }'
+PULSE_TOKEN=$(gql "$SIGN_IN" "{\"email\":\"ana.morales@demo.example\",\"password\":\"$PULSE_PASSWORD\"}" | token_of)
+PULSE_TOKEN_2=$(gql "$SIGN_IN" "{\"email\":\"bruno.salazar@demo.example\",\"password\":\"$PULSE_PASSWORD\"}" | token_of)
+```
+
+**Categorías** (catálogo global) y la primera de ellas:
+
+```bash
+gql 'query { categories { id name slug } }' | pretty
+CATEGORY_ID=$(gql 'query { categories { id } }' | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "categories", 0, "id")')
+```
+
+**Crear un reclamo** (Ana, residente de Torres del Sol) y uno anónimo. El primero devuelve su nombre y unidad en `author`; el segundo, `author: null`:
+
+```bash
+CREATE='mutation($title: String!, $description: String!, $categoryId: ID!, $anonymous: Boolean) {
+  createComplaint(title: $title, description: $description, categoryId: $categoryId, anonymous: $anonymous) {
+    complaint { id title status anonymous supportsCount category { name } author { name unit } }
+  }
+}'
+RESPONSE=$(gql "$CREATE" "{\"title\":\"Luz fundida en el pasillo\",\"description\":\"El foco del piso 3 no enciende\",\"categoryId\":\"$CATEGORY_ID\"}")
+echo "$RESPONSE" | pretty
+COMPLAINT_ID=$(echo "$RESPONSE" | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "createComplaint", "complaint", "id")')
+
+RESPONSE=$(gql "$CREATE" "{\"title\":\"Ruido en la madrugada\",\"description\":\"Música alta pasada la medianoche\",\"categoryId\":\"$CATEGORY_ID\",\"anonymous\":true}")
+echo "$RESPONSE" | pretty
+ANONYMOUS_ID=$(echo "$RESPONSE" | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "createComplaint", "complaint", "id")')
+```
+
+**Listar con filtros** (los 3 más recientes de la categoría y el estado indicados) y **ver el detalle**:
+
+```bash
+LIST='query($categoryId: ID, $status: ComplaintStatus, $first: Int) {
+  complaints(categoryId: $categoryId, status: $status, first: $first) {
+    nodes { id title status anonymous supportsCount author { name unit } }
+    pageInfo { hasNextPage endCursor }
+  }
+}'
+gql "$LIST" "{\"categoryId\":\"$CATEGORY_ID\",\"status\":\"NEW\",\"first\":3}" | pretty
+
+gql 'query($id: ID!) { complaint(id: $id) { id title description supportsCount author { name unit } } }' "{\"id\":\"$COMPLAINT_ID\"}" | pretty
+```
+
+**Apoyar** como otro residente (Bruno). Repetir el apoyo devuelve éxito y el contador no cambia (queda en 2):
+
+```bash
+SUPPORT='mutation($complaintId: ID!) { supportComplaint(complaintId: $complaintId) { complaint { id supportsCount } } }'
+gql "$SUPPORT" "{\"complaintId\":\"$COMPLAINT_ID\"}" "$PULSE_TOKEN_2" | pretty
+gql "$SUPPORT" "{\"complaintId\":\"$COMPLAINT_ID\"}" "$PULSE_TOKEN_2" | pretty
+```
+
+**Un ID mal formado o inexistente** produce el mismo `NOT_FOUND` (con `"12abc"` nunca se consulta el reclamo 12):
+
+```bash
+gql 'query($id: ID!) { complaint(id: $id) { id } }' "{\"id\":\"${COMPLAINT_ID}abc\"}" | pretty
+```
+
+**Limpieza.** Cierra las dos sesiones y borra solo los dos reclamos creados arriba, con sus apoyos. Es un borrado manual pensado únicamente para la base de desarrollo; la aplicación nunca borra reclamos:
+
+```bash
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN" | pretty
+gql 'mutation { signOut { success } }' '{}' "$PULSE_TOKEN_2" | pretty
+COMPLAINT_IDS="$COMPLAINT_ID $ANONYMOUS_ID" bin/rails runner '
+  ids = ENV["COMPLAINT_IDS"].split.map(&:to_i)
+  puts "apoyos borrados: #{ComplaintSupport.where(complaint_id: ids).delete_all}"
+  puts "reclamos borrados: #{Complaint.where(id: ids).delete_all}"
+'
+unset PULSE_TOKEN PULSE_TOKEN_2 PULSE_PASSWORD COMPLAINT_ID ANONYMOUS_ID CATEGORY_ID COMPLAINT_IDS RESPONSE
+```
+
 ## Decisiones de modelo
 
 - **Comunidad del usuario inmutable.** `User.building_id` es de solo lectura (`attr_readonly`) después de crear el registro. Los reclamos, apoyos, incidentes, sanciones y eventos validan que sus usuarios pertenezcan a la misma comunidad; si un usuario cambiara de comunidad, esos registros quedarían incoherentes. En la versión de Rails instalada, intentar asignar `building_id` o `building` a un usuario persistido lanza `ActiveRecord::ReadonlyAttributeError`, y `update_column`/`update_columns` lanzan `ActiveRecord::ActiveRecordError`. En todos los casos la comunidad guardada no cambia.

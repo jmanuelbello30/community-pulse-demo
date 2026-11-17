@@ -219,4 +219,189 @@ class ComplaintTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # --- length limits -------------------------------------------------------
+
+  test "title accepts exactly 150 characters and rejects 151" do
+    assert build_complaint(title: "a" * 150).valid?
+
+    complaint = build_complaint(title: "a" * 151)
+    assert_not complaint.valid?
+    assert_equal [ :too_long ], complaint.errors.details[:title].map { |error| error[:error] }
+  end
+
+  test "description accepts exactly 2000 characters and rejects 2001" do
+    assert build_complaint(description: "a" * 2000).valid?
+
+    complaint = build_complaint(description: "a" * 2001)
+    assert_not complaint.valid?
+    assert_equal [ :too_long ], complaint.errors.details[:description].map { |error| error[:error] }
+  end
+
+  # --- scopes ----------------------------------------------------------------
+
+  test "visible and visible_in exclude hidden complaints and other communities" do
+    visible = create_complaint(user: @resident, category: @category)
+    hidden = create_complaint(user: @resident, category: @category,
+                              hidden_at: Time.current, hidden_by: @admin, hidden_reason: "Duplicate")
+    foreign = create_complaint(user: @outsider, category: @category)
+
+    assert_includes Complaint.visible, visible
+    assert_includes Complaint.visible, foreign
+    assert_not_includes Complaint.visible, hidden
+    assert_equal [ visible ], Complaint.visible_in(@building.id).to_a
+    assert_equal [ foreign ], Complaint.visible_in(@other_building.id).to_a
+  end
+
+  test "newest_first orders by created_at then id, both descending" do
+    same_time = Time.zone.local(2026, 3, 1, 9, 0, 0)
+    first = create_complaint(user: @resident, category: @category, created_at: same_time)
+    second = create_complaint(user: @resident, category: @category, created_at: same_time)
+    newer = create_complaint(user: @resident, category: @category, created_at: same_time + 1.minute)
+
+    assert_equal [ newer, second, first ], Complaint.newest_first.to_a
+  end
+
+  # --- open_for! -------------------------------------------------------------
+
+  test "open_for! creates the complaint and the author's first support" do
+    complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water in the lobby")
+
+    assert complaint.persisted?
+    assert_equal @building.id, complaint.building_id
+    assert_equal @resident, complaint.user
+    assert complaint.status_new?
+    assert_equal false, complaint.anonymous
+    assert_equal 1, complaint.supports_count
+    assert_equal [ @resident.id ], complaint.complaint_supports.pluck(:user_id)
+  end
+
+  test "open_for! stores anonymous complaints with their real author" do
+    complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water", anonymous: true)
+
+    assert complaint.reload.anonymous
+    assert_equal @resident.id, complaint.user_id
+  end
+
+  test "open_for! writes nothing when the complaint is invalid" do
+    assert_no_difference [ "Complaint.count", "ComplaintSupport.count" ] do
+      assert_raises(ActiveRecord::RecordInvalid) do
+        Complaint.open_for!(author: @resident, category: @category, title: "", description: "Water")
+      end
+    end
+  end
+
+  test "open_for! rolls back the complaint when the support cannot be written" do
+    fail_next_support_write do
+      assert_no_difference [ "Complaint.count", "ComplaintSupport.count" ] do
+        assert_raises(RuntimeError) do
+          Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
+        end
+      end
+    end
+  end
+
+  test "open_for! rolls back the complaint and the support when the counter update fails" do
+    Complaint.define_singleton_method(:update_counters) { |*| raise "forced counter failure" }
+
+    begin
+      assert_no_difference [ "Complaint.count", "ComplaintSupport.count" ] do
+        assert_raises(RuntimeError) do
+          Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
+        end
+      end
+    ensure
+      Complaint.singleton_class.send(:remove_method, :update_counters)
+    end
+  end
+
+  test "open_for! only accepts residents" do
+    assert_no_difference [ "Complaint.count", "ComplaintSupport.count" ] do
+      assert_raises(Complaint::ResidentRequiredError) do
+        Complaint.open_for!(author: @admin, category: @category, title: "Leak", description: "Water")
+      end
+      assert_raises(Complaint::ResidentRequiredError) do
+        Complaint.open_for!(author: nil, category: @category, title: "Leak", description: "Water")
+      end
+    end
+  end
+
+  # --- support! --------------------------------------------------------------
+
+  test "support! adds one support and increments the counter" do
+    complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
+    neighbor = create_user(building: @building)
+
+    result = Complaint.support!(complaint_id: complaint.id, by: neighbor)
+
+    assert_equal 2, result.supports_count
+    assert_equal 2, ComplaintSupport.where(complaint_id: complaint.id).count
+    assert_equal 2, complaint.reload.supports_count
+  end
+
+  test "support! is idempotent, also for the author" do
+    complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
+    neighbor = create_user(building: @building)
+
+    assert_no_difference "ComplaintSupport.count" do
+      2.times { Complaint.support!(complaint_id: complaint.id, by: @resident) }
+    end
+    assert_difference "ComplaintSupport.count", 1 do
+      Complaint.support!(complaint_id: complaint.id, by: neighbor)
+    end
+    assert_no_difference "ComplaintSupport.count" do
+      Complaint.support!(complaint_id: complaint.id, by: neighbor)
+    end
+    assert_equal 2, complaint.reload.supports_count
+  end
+
+  test "support! reports hidden, foreign, unknown and non-integer ids as not found" do
+    complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
+    hidden = Complaint.open_for!(author: @resident, category: @category, title: "Hidden", description: "Water")
+    hidden.update!(hidden_at: Time.current, hidden_by: @admin, hidden_reason: "Duplicate")
+    neighbor = create_user(building: @building)
+
+    assert_raises(ActiveRecord::RecordNotFound) { Complaint.support!(complaint_id: hidden.id, by: neighbor) }
+    assert_raises(ActiveRecord::RecordNotFound) { Complaint.support!(complaint_id: complaint.id, by: @outsider) }
+    assert_raises(ActiveRecord::RecordNotFound) { Complaint.support!(complaint_id: 0, by: neighbor) }
+    assert_raises(ActiveRecord::RecordNotFound) { Complaint.support!(complaint_id: complaint.id.to_s, by: neighbor) }
+    assert_equal 1, complaint.reload.supports_count
+    assert_equal 1, hidden.reload.supports_count
+  end
+
+  test "support! only accepts residents" do
+    complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
+
+    assert_raises(Complaint::ResidentRequiredError) { Complaint.support!(complaint_id: complaint.id, by: @admin) }
+    assert_equal 1, complaint.reload.supports_count
+  end
+
+  test "support! leaves the counter untouched when the support cannot be written" do
+    complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
+    neighbor = create_user(building: @building)
+
+    fail_next_support_write do
+      assert_raises(RuntimeError) { Complaint.support!(complaint_id: complaint.id, by: neighbor) }
+    end
+
+    assert_equal 1, complaint.reload.supports_count
+    assert_equal 1, ComplaintSupport.where(complaint_id: complaint.id).count
+  end
+
+  test "add_support_from! is private so every write goes through the public methods" do
+    complaint = create_complaint(user: @resident, category: @category)
+
+    assert_not Complaint.respond_to?(:add_support_from!)
+    assert_raises(NoMethodError) { Complaint.add_support_from!(complaint, @resident) }
+  end
+
+  private
+
+  # Makes ComplaintSupport.create! raise, restoring it afterwards.
+  def fail_next_support_write
+    ComplaintSupport.define_singleton_method(:create!) { |*, **| raise "forced support failure" }
+    yield
+  ensure
+    ComplaintSupport.singleton_class.send(:remove_method, :create!)
+  end
 end

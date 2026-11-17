@@ -12,6 +12,34 @@ module GraphqlHelpers
   GRAPHQL
   SIGN_OUT_MUTATION = "mutation { signOut { success } }".freeze
 
+  COMPLAINT_FIELDS = <<~GRAPHQL.freeze
+    id title description status anonymous supportsCount createdAt
+    category { id name slug }
+    author { name unit }
+  GRAPHQL
+  CREATE_COMPLAINT_MUTATION = <<~GRAPHQL.freeze
+    mutation($title: String!, $description: String!, $categoryId: ID!, $anonymous: Boolean) {
+      createComplaint(title: $title, description: $description, categoryId: $categoryId, anonymous: $anonymous) {
+        complaint { #{COMPLAINT_FIELDS} }
+      }
+    }
+  GRAPHQL
+  SUPPORT_COMPLAINT_MUTATION = <<~GRAPHQL.freeze
+    mutation($complaintId: ID!) {
+      supportComplaint(complaintId: $complaintId) { complaint { #{COMPLAINT_FIELDS} } }
+    }
+  GRAPHQL
+  COMPLAINT_QUERY = "query($id: ID!) { complaint(id: $id) { #{COMPLAINT_FIELDS} } }".freeze
+  COMPLAINTS_QUERY = <<~GRAPHQL.freeze
+    query($categoryId: ID, $status: ComplaintStatus, $first: Int, $after: String, $last: Int, $before: String) {
+      complaints(categoryId: $categoryId, status: $status, first: $first, after: $after, last: $last, before: $before) {
+        nodes { #{COMPLAINT_FIELDS} }
+        pageInfo { hasNextPage hasPreviousPage endCursor startCursor }
+      }
+    }
+  GRAPHQL
+  CATEGORIES_QUERY = "query { categories { id name slug } }".freeze
+
   # Posts a GraphQL operation as JSON and returns the parsed response body.
   # The HTTP status stays available through assert_response.
   def graphql_post(query, variables: nil, token: nil, headers: {}, operation_name: nil)
@@ -33,6 +61,17 @@ module GraphqlHelpers
   # Creates a session straight in the database and returns [auth_token, plain_token].
   def issue_session(user)
     AuthToken.issue_for(user)
+  end
+
+  # Counts the SQL statements issued by the block, ignoring schema and
+  # transaction bookkeeping.
+  def count_queries
+    count = 0
+    counter = lambda do |*, payload|
+      count += 1 unless payload[:name] == "SCHEMA" || payload[:sql].match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/i)
+    end
+    ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { yield }
+    count
   end
 
   def error_codes(body)

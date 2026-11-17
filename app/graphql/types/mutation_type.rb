@@ -7,5 +7,7 @@ module Types
 
     field :sign_in, mutation: Mutations::SignIn, authenticated: false
     field :sign_out, mutation: Mutations::SignOut
+    field :create_complaint, mutation: Mutations::CreateComplaint
+    field :support_complaint, mutation: Mutations::SupportComplaint
   end
 end

@@ -23,6 +23,11 @@ class CommunityPulseSchema < GraphQL::Schema
   # Stop validating when it encounters this many errors:
   validate_max_errors(100)
 
+  # Every connection is bounded: 20 items by default, 50 at most.
+  default_page_size(20)
+  default_max_page_size(50)
+  connections.add(ActiveRecord::Relation, StrictRelationConnection)
+
   # Relay-style object identification (node/nodes) is intentionally absent: no
   # type implements Node, and a generic GlobalID lookup would bypass
   # authorization and community scoping. Add it back only together with
