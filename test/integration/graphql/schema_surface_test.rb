@@ -2,7 +2,7 @@ require "test_helper"
 
 class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
   test "root fields are limited to the real entry points" do
-    assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "categories", "complaint", "complaintStats", "complaints", "me", "similarComplaints", "suggestedCategory" ], CommunityPulseSchema.query.fields.keys.sort
+    assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "categories", "complaint", "complaintStats", "complaints", "me", "similarComplaints", "suggestedCategory", "usageStats" ], CommunityPulseSchema.query.fields.keys.sort
     assert_equal [ "createComplaint", "hideComplaint", "restoreComplaint", "signIn", "signOut", "supportComplaint", "updateComplaintStatus" ], CommunityPulseSchema.mutation.fields.keys.sort
   end
 
@@ -53,7 +53,7 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
     admin_only = CommunityPulseSchema.query.fields.values.select(&:admin_only?).map(&:graphql_name)
     admin_mutations = CommunityPulseSchema.mutation.fields.values.select(&:admin_only?).map(&:graphql_name)
 
-    assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "complaintStats" ], admin_only.sort
+    assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "complaintStats", "usageStats" ], admin_only.sort
     assert_equal [ "hideComplaint", "restoreComplaint", "updateComplaintStatus" ], admin_mutations.sort
   end
 
@@ -101,6 +101,16 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
     [ "complaintStats", "assemblyReport" ].each do |name|
       assert_equal [ "from", "to", "topLimit" ], CommunityPulseSchema.query.fields.fetch(name).arguments.keys.sort
     end
+  end
+
+  test "usage statistics expose only aggregates and reach no User or event" do
+    reachable = reachable_object_types_from(Types::UsageStatsType).map(&:graphql_name)
+
+    assert_equal [ "ReportPeriod", "UsageStats", "UsageWeekly" ], reachable.sort
+    assert_equal [ "firstRecordedOn", "newSupports", "participatingResidents", "period", "publications", "weekly" ], Types::UsageStatsType.fields.keys.sort
+    assert_equal [ "newSupports", "participatingResidents", "publications", "weekEnd", "weekStart" ], Types::UsageWeeklyType.fields.keys.sort
+    assert_equal [ "from", "to" ], CommunityPulseSchema.query.fields.fetch("usageStats").arguments.keys.sort
+    assert_equal [], CommunityPulseSchema.types.keys.grep(/usageevent|event/i)
   end
 
   test "generator entry points were removed" do

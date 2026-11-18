@@ -108,6 +108,15 @@ module GraphqlHelpers
       }
     }
   GRAPHQL
+  USAGE_STATS_QUERY = <<~GRAPHQL.freeze
+    query($from: ISO8601Date, $to: ISO8601Date) {
+      usageStats(from: $from, to: $to) {
+        #{PERIOD_FIELDS}
+        publications newSupports participatingResidents firstRecordedOn
+        weekly { weekStart weekEnd publications newSupports participatingResidents }
+      }
+    }
+  GRAPHQL
   ASSEMBLY_REPORT_QUERY = <<~GRAPHQL.freeze
     query($from: ISO8601Date, $to: ISO8601Date, $topLimit: Int) {
       assemblyReport(from: $from, to: $to, topLimit: $topLimit) {

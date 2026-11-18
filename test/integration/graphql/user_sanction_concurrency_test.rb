@@ -24,6 +24,7 @@ class GraphqlUserSanctionConcurrencyTest < ActionDispatch::IntegrationTest
     # Loads the constants used by a request before any thread starts.
     post_as(@supporter, GraphqlHelpers::SUPPORT_COMPLAINT_MUTATION, { complaintId: @target.id.to_s })
     ComplaintSupport.where(user_id: @supporter.id).delete_all
+    UsageEvent.where(user_id: @supporter.id).delete_all
     Complaint.where(id: @target.id).update_all(supports_count: 1)
   end
 
@@ -34,6 +35,7 @@ class GraphqlUserSanctionConcurrencyTest < ActionDispatch::IntegrationTest
     ModerationIncident.where(user_id: user_ids).delete_all
     UserSanction.where(user_id: user_ids).delete_all
     Complaint.where(id: complaint_ids).delete_all
+    UsageEvent.where(user_id: user_ids).delete_all
     AuthToken.where(user_id: user_ids).delete_all
     User.where(id: user_ids).delete_all
     @category.delete

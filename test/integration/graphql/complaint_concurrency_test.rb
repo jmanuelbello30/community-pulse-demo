@@ -29,6 +29,7 @@ class GraphqlComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     user_ids = ([ @author ] + @residents).map(&:id)
     ComplaintSupport.where(complaint_id: @complaint.id).delete_all
     Complaint.where(id: @complaint.id).delete_all
+    UsageEvent.where(user_id: user_ids).delete_all
     AuthToken.where(user_id: user_ids).delete_all
     User.where(id: user_ids).delete_all
     @category.delete

@@ -32,6 +32,7 @@ class GraphqlCreateComplaintModerationConcurrencyTest < ActionDispatch::Integrat
     ModerationIncident.where(user_id: user_ids).delete_all
     UserSanction.where(user_id: user_ids).delete_all
     Complaint.where(id: complaint_ids).delete_all
+    UsageEvent.where(user_id: user_ids).delete_all
     AuthToken.where(user_id: user_ids).delete_all
     User.where(id: user_ids).delete_all
     @category.delete

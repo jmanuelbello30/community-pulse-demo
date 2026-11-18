@@ -32,6 +32,7 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     StatusChange.where(complaint_id: complaint_ids).delete_all
     ComplaintSupport.where(complaint_id: complaint_ids).delete_all
     Complaint.where(id: complaint_ids).delete_all
+    UsageEvent.where(user_id: users.select(:id)).delete_all
     AuthToken.where(user_id: users.select(:id)).delete_all
     users.delete_all
     Category.where(id: [ @category.id, @other_category.id ]).delete_all

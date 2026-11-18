@@ -1238,6 +1238,231 @@ bin/rails db:drop
 unset DATABASE_URL RAILS_ENV
 ```
 
+## Métricas de uso y adopción
+
+`usageStats` entrega agregados de **participación exitosa** para el futuro panel: cuántas publicaciones y apoyos nuevos hubo, cuántos residentes participaron y cómo evoluciona por semana. Solo administradores, siempre de su propia comunidad. No hay frontend, seguimiento de navegación ni un sistema genérico de analítica.
+
+### Eventos
+
+La tabla `usage_events` guarda dos eventos, escritos únicamente con `UsageEvent.record!` (sin callbacks, sin metadata, sin ninguna referencia al reclamo):
+
+| `event_type` | Se registra cuando |
+|---|---|
+| `complaint_created` | `createComplaint` termina con éxito (anónimo o no) |
+| `complaint_supported` | `supportComplaint` agrega un apoyo **nuevo** |
+
+No generan eventos: el apoyo inicial del autor (ya lo representa `complaint_created`), repetir un apoyo, los rechazos (moderación, cupo diario, sanción, validación, rol, reclamo inexistente u oculto), los cambios de estado (la historia ya está en `status_changes`), ocultar y restaurar, las consultas, `signIn` y `signOut`. Los seeds y los helpers de prueba escriben reclamos directamente y no registran eventos. **No se reconstruyó historia**: la medición empieza con el primer evento real.
+
+**Reintentos.** Un apoyo repetido es idempotente y genera un solo evento. `createComplaint` **no es idempotente** (no hay claves de idempotencia): si se crean dos reclamos, corresponden dos eventos.
+
+**Atomicidad.** El evento se escribe dentro de la transacción de la acción. Si falla, se revierten el reclamo, el apoyo y el contador, y la respuesta es un error interno genérico (nunca `VALIDATION_ERROR`). Coste aceptado para el MVP: un fallo de esa tabla impide publicar y apoyar, a cambio de que ninguna acción exitosa quede sin medir ni haya eventos sin acción; no hay colas. El orden de bloqueos no cambia (usuario, luego reclamo). `supportComplaint` lee la hora una sola vez, **después de ambos bloqueos**, para la sanción y para el evento; `createComplaint` la lee después del bloqueo del usuario y le asigna esa misma hora al reclamo.
+
+### Alcance del anonimato y del tiempo
+
+- **`created_at` y `updated_at` de estos eventos no son el instante de escritura: son el inicio del día en America/Santiago** en que ocurrió la acción (los mismos instantes que usa `ReportPeriod`). Representan el día agregado. Así el evento de una publicación anónima no coincide con el `createdAt` público del reclamo.
+- El evento guarda `user_id` y `building_id` (la tabla los exige) y **no** guarda `complaint_id`, títulos, descripciones, notas, motivos, tokens, IP, unidades ni rol.
+- **Esto no es una garantía completa de anonimato.** Quien tenga acceso directo a la base puede inferir: si un solo residente actuó un día, el evento y el reclamo de ese día apuntan a él; los ids crecen en el mismo orden que los reclamos; y los agregados de comunidades pequeñas (un solo participante en una semana) revelan quién fue. GraphQL solo expone agregados, pero un agregado pequeño no impide toda inferencia.
+- No se guarda el rol del usuario en el evento: los residentes únicos se cuentan por `user_id` sin cruzar con `users`, así que un cambio de rol posterior no reescribe la historia ni se inventa precisión.
+
+### Contrato
+
+```graphql
+type Query { usageStats(from: ISO8601Date, to: ISO8601Date): UsageStats! }   # solo administradores
+
+type UsageStats {
+  period: ReportPeriod!
+  publications: Int!
+  newSupports: Int!
+  participatingResidents: Int!
+  weekly: [UsageWeekly!]!
+  firstRecordedOn: ISO8601Date
+}
+type UsageWeekly { weekStart: ISO8601Date!  weekEnd: ISO8601Date!  publications: Int!  newSupports: Int!  participatingResidents: Int! }
+```
+
+Período, valores por defecto, límite de 366 días, `INVALID_PERIOD`, `UNAUTHENTICATED` y `FORBIDDEN` son los de `complaintStats` (sección de estadísticas). Los eventos se filtran siempre por la comunidad del administrador y por los dos tipos aprobados, y se agregan en PostgreSQL sin cargarlos en Ruby (3 consultas, que no crecen con los eventos ni con las semanas). El índice `index_usage_events_on_building_type_and_created_at` sirve a esas consultas.
+
+| Campo | Fórmula y fuente | Unidad | Ejemplo |
+|---|---|---|---|
+| `publications` | `COUNT(*)` de `complaint_created` en el período | publicaciones | Ana publica el 3 y el 10 de nov → 2 |
+| `newSupports` | `COUNT(*)` de `complaint_supported` en el período (sin el apoyo inicial) | apoyos | Ana apoya el 4, Bruno el 4 y el 11 → 3 |
+| `participatingResidents` | `COUNT(DISTINCT user_id)` sobre ambos tipos | residentes únicos | Ana y Bruno → 2 |
+| `weekly` | las mismas tres cifras por semana lunes–domingo de Santiago; semanas vacías con 0, en orden cronológico, primera y última recortadas al período | igual | 2–8 nov: 1, 2, 2; 9–15 nov: 1, 1, 2 |
+| `firstRecordedOn` | día (Santiago) del primer evento `complaint_created` o `complaint_supported` de **la comunidad autenticada**, **sin importar el período**; `null` sin esos eventos | fecha | `2026-11-18` |
+
+- **Los residentes semanales no suman el total**: son únicos por semana (Ana y Bruno aparecen en las dos semanas del ejemplo: 2 + 2 ≠ 2).
+- **Participantes no son lectores.** Quien solo consulta no cuenta. No se llaman «usuarios activos».
+- **`firstRecordedOn` no es la fecha de activación** ni prueba de que todo lo posterior esté completo: solo dice cuándo existe el primer registro. Que no haya eventos antes de esa fecha **no significa que no hubiera uso**. No hay porcentajes de adopción: su denominador (residentes de la comunidad) cambia con el tiempo y no tiene historia.
+
+### Dos paneles distintos
+
+| | `complaintStats` / `assemblyReport` | `usageStats` |
+|---|---|---|
+| Cuenta | reclamos **visibles hoy** creados en el período (también los anteriores a los eventos) | acciones exitosas **registradas** en el período, desde el primer evento |
+| Ocultar | los quita de todas las cifras | **no borra ni repite** eventos |
+| Restaurar | los devuelve | no cambia nada |
+
+Por eso `publications` puede ser mayor que `totalComplaints` del mismo período (reclamos ocultos o anteriores a la medición), y no deben compararse como si fueran la misma cifra.
+
+### Resolución de problemas
+
+No hay un campo nuevo: se reutiliza `complaintStats.byStatus`. **Tasa de resolución de la cohorte** = reclamos `RESOLVED` / `totalComplaints` de los reclamos **creados en el período** y visibles, según su estado **actual**. **Si `totalComplaints` es 0 no hay tasa**: se muestra «sin datos», nunca 0 %. No es lo mismo que las **resoluciones ocurridas durante el período** (cambios a `RESOLVED` fechados en `status_changes`), que este incremento no calcula.
+
+### Ejemplos con curl y Ruby
+
+Requieren `curl` y Ruby, el servidor levantado (`bin/rails server`) y la base de desarrollo con los seeds y las migraciones al día (`bin/rails db:migrate`). Crean datos **temporales propios** (una comunidad con un administrador y dos residentes) y el último bloque borra solo eso, por id.
+
+```bash
+export PULSE_URL=http://localhost:3000/graphql
+export PULSE_PASSWORD="$(ruby -rsecurerandom -e 'puts SecureRandom.hex(12)')"
+pretty() { ruby -rjson -e 'puts JSON.pretty_generate(JSON.parse(STDIN.read))'; }
+gql() {
+  ruby -rjson -e 'puts JSON.generate(query: ARGV[0], variables: ARGV[1].to_s.empty? ? {} : JSON.parse(ARGV[1]))' "$1" "$2" \
+    | curl -sS "$PULSE_URL" -H 'Content-Type: application/json' -H "Authorization: Bearer ${3:-$PULSE_TOKEN}" --data @-
+}
+sign_in() {
+  gql 'mutation($email: String!, $password: String!) { signIn(email: $email, password: $password) { token } }' \
+    "{\"email\":\"$1\",\"password\":\"$PULSE_PASSWORD\"}" | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "signIn", "token")'
+}
+read -r BUILDING_ID ADMIN_ID ANA_ID BRUNO_ID < <(bin/rails runner '
+  building = Building.create!(name: "Uso demo (temporal)")
+  admin = User.create!(building: building, role: :admin, name: "Admin temporal", email: "admin.uso@temporal.example", password: ENV.fetch("PULSE_PASSWORD"))
+  ana = User.create!(building: building, name: "Ana temporal", email: "ana.uso@temporal.example", password: ENV.fetch("PULSE_PASSWORD"))
+  bruno = User.create!(building: building, name: "Bruno temporal", email: "bruno.uso@temporal.example", password: ENV.fetch("PULSE_PASSWORD"))
+  puts [ building.id, admin.id, ana.id, bruno.id ].join(" ")
+')
+ADMIN_TOKEN=$(sign_in admin.uso@temporal.example)
+ANA_TOKEN=$(sign_in ana.uso@temporal.example)
+BRUNO_TOKEN=$(sign_in bruno.uso@temporal.example)
+CATEGORY_ID=$(gql 'query { categories { id } }' '{}' "$ANA_TOKEN" | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "categories", 0, "id")')
+CREATE='mutation($title: String!, $description: String!, $categoryId: ID!) {
+  createComplaint(title: $title, description: $description, categoryId: $categoryId) { complaint { id supportsCount } }
+}'
+SUPPORT='mutation($complaintId: ID!) { supportComplaint(complaintId: $complaintId) { complaint { id supportsCount } } }'
+USAGE='query($from: ISO8601Date, $to: ISO8601Date) {
+  usageStats(from: $from, to: $to) {
+    period { from to days }
+    publications newSupports participatingResidents firstRecordedOn
+    weekly { weekStart weekEnd publications newSupports participatingResidents }
+  }
+}'
+```
+
+**Acciones reales** que generan eventos: Ana publica, Bruno apoya (dos veces: el segundo apoyo no suma) y Ana apoya su propio reclamo (ya era su apoyo inicial, tampoco suma):
+
+```bash
+COMPLAINT_ID=$(gql "$CREATE" "{\"title\":\"Portón sin cerrar\",\"description\":\"El portón del subterráneo queda abierto\",\"categoryId\":\"$CATEGORY_ID\"}" "$ANA_TOKEN" \
+  | ruby -rjson -e 'puts JSON.parse(STDIN.read).dig("data", "createComplaint", "complaint", "id")')
+gql "$SUPPORT" "{\"complaintId\":\"$COMPLAINT_ID\"}" "$BRUNO_TOKEN" | pretty
+gql "$SUPPORT" "{\"complaintId\":\"$COMPLAINT_ID\"}" "$BRUNO_TOKEN" | pretty
+gql "$SUPPORT" "{\"complaintId\":\"$COMPLAINT_ID\"}" "$ANA_TOKEN" | pretty
+```
+
+**`usageStats` del administrador** (por defecto, los últimos 90 días): 1 publicación, 1 apoyo nuevo y 2 residentes participantes; la semana en curso trae las cifras y las anteriores van en cero:
+
+```bash
+gql "$USAGE" '{}' "$ADMIN_TOKEN" | pretty
+```
+
+**Un residente no puede consultarlo** (`FORBIDDEN`):
+
+```bash
+gql "$USAGE" '{}' "$ANA_TOKEN" | pretty
+```
+
+**Tasa de resolución** a partir de `complaintStats` (cohorte creada en el período, estado actual), con «sin datos» cuando no hay reclamos. El administrador resuelve el reclamo y se recalcula:
+
+```bash
+rate() {
+  ruby -rjson -e '
+    stats = JSON.parse(STDIN.read).dig("data", "complaintStats")
+    total = stats.fetch("totalComplaints")
+    resolved = stats.fetch("byStatus").find { |row| row["status"] == "RESOLVED" }.fetch("count")
+    puts total.zero? ? "sin datos (0 reclamos)" : "resueltos #{resolved} de #{total} (#{(100.0 * resolved / total).round(1)} %)"
+  '
+}
+STATS='query($from: ISO8601Date, $to: ISO8601Date) { complaintStats(from: $from, to: $to) { totalComplaints byStatus { status count } } }'
+gql "$STATS" '{}' "$ADMIN_TOKEN" | rate
+gql 'mutation($id: ID!) { updateComplaintStatus(complaintId: $id, status: RESOLVED) { complaint { id } } }' "{\"id\":\"$COMPLAINT_ID\"}" "$ADMIN_TOKEN" > /dev/null
+gql "$STATS" '{}' "$ADMIN_TOKEN" | rate
+gql "$STATS" '{"from":"2020-01-01","to":"2020-01-31"}' "$ADMIN_TOKEN" | rate
+```
+
+La última línea consulta un período sin reclamos: imprime «sin datos», no 0 %. Cambiar el estado no creó ningún evento (`usageStats` no cambia).
+
+**Ruby** (sin `curl`): `usageStats` con `Net::HTTP`:
+
+```bash
+ADMIN_TOKEN="$ADMIN_TOKEN" ruby -rnet/http -rjson -ruri -e '
+  uri = URI(ENV.fetch("PULSE_URL"))
+  query = "query { usageStats { publications newSupports participatingResidents firstRecordedOn } }"
+  request = Net::HTTP::Post.new(uri, "Content-Type" => "application/json", "Authorization" => "Bearer #{ENV.fetch("ADMIN_TOKEN")}")
+  request.body = JSON.generate(query: query)
+  response = Net::HTTP.start(uri.hostname, uri.port) { |http| http.request(request) }
+  puts JSON.pretty_generate(JSON.parse(response.body).fetch("data"))
+'
+```
+
+**Eventos creados** (solo tipo, día y cantidad; sin usuarios):
+
+```bash
+BUILDING_ID="$BUILDING_ID" bin/rails runner '
+  UsageEvent.where(building_id: ENV.fetch("BUILDING_ID")).group(:event_type, :created_at).order(:event_type).count.each do |(type, day), count|
+    puts "#{type} #{day.in_time_zone("America/Santiago").to_date} x#{count}"
+  end
+'
+```
+
+**Limpieza por id.** Cierra las sesiones y borra solo lo temporal (solo para la base de desarrollo):
+
+```bash
+for token in "$ADMIN_TOKEN" "$ANA_TOKEN" "$BRUNO_TOKEN"; do gql 'mutation { signOut { success } }' '{}' "$token" > /dev/null; done
+BUILDING_ID="$BUILDING_ID" ADMIN_ID="$ADMIN_ID" ANA_ID="$ANA_ID" BRUNO_ID="$BRUNO_ID" bin/rails runner '
+  building = Building.find(ENV.fetch("BUILDING_ID"))
+  raise "no es la comunidad temporal" unless building.name == "Uso demo (temporal)"
+  user_ids = %w[ADMIN_ID ANA_ID BRUNO_ID].map { |name| Integer(ENV.fetch(name)) }
+  raise "usuarios de otra comunidad" unless User.where(id: user_ids).all? { |user| user.building_id == building.id }
+  complaint_ids = Complaint.where(building_id: building.id).pluck(:id)
+  puts "historial de estados borrado: #{StatusChange.where(complaint_id: complaint_ids).delete_all}"
+  puts "apoyos borrados: #{ComplaintSupport.where(complaint_id: complaint_ids).delete_all}"
+  puts "eventos borrados: #{UsageEvent.where(building_id: building.id).delete_all}"
+  puts "reclamos borrados: #{Complaint.where(id: complaint_ids).delete_all}"
+  puts "sesiones borradas: #{AuthToken.where(user_id: user_ids).delete_all}"
+  puts "usuarios borrados: #{User.where(id: user_ids).delete_all}"
+  building.delete
+'
+unset PULSE_PASSWORD BUILDING_ID ADMIN_ID ANA_ID BRUNO_ID ADMIN_TOKEN ANA_TOKEN BRUNO_TOKEN COMPLAINT_ID CATEGORY_ID CREATE SUPPORT USAGE STATS
+```
+
+**El paso del tiempo, en una base temporal dedicada.** No cambia el reloj del sistema ni fechas de datos existentes: crea y borra su propia base (`community_pulse_usage_demo`), usa `travel_to` solo dentro del proceso de `bin/rails runner`, muestra que dos acciones separadas por la medianoche de un domingo caen en días y semanas distintos, y comprueba el nombre de la base antes de borrarla:
+
+```bash
+export DATABASE_URL=postgresql:///community_pulse_usage_demo RAILS_ENV=test
+bin/rails db:create db:schema:load
+bin/rails runner '
+  require "active_support/testing/time_helpers"
+  include ActiveSupport::Testing::TimeHelpers
+  puts "base: #{ActiveRecord::Base.connection_db_config.database}"
+  zone = ReportPeriod.zone
+  category = Category.create!(name: "Demo", slug: "demo")
+  building = Building.create!(name: "Uso tiempo demo")
+  ana = User.create!(building: building, name: "Ana", email: "ana@temporal.example", password: SecureRandom.hex(12))
+  bruno = User.create!(building: building, name: "Bruno", email: "bruno@temporal.example", password: SecureRandom.hex(12))
+  travel_to(zone.local(2026, 11, 22, 23, 59, 30)) do
+    complaint = Complaint.open_for!(author: ana, category: category, title: "Aviso", description: "Detalle")
+    Complaint.support!(complaint_id: complaint.id, by: bruno)
+  end
+  travel_to(zone.local(2026, 11, 23, 0, 0, 30)) { Complaint.open_for!(author: ana, category: category, title: "Otro aviso", description: "Más detalle") }
+  UsageEvent.order(:id).each { |event| puts "#{event.event_type} día=#{event.created_at.in_time_zone("America/Santiago").to_date}" }
+  report = UsageReport.new(building_id: building.id, period: ReportPeriod.new(from: Date.new(2026, 11, 16), to: Date.new(2026, 11, 29)))
+  puts "publicaciones=#{report.publications} apoyos=#{report.new_supports} residentes=#{report.participating_residents} primero=#{report.first_recorded_on}"
+  report.weekly.each { |week| puts "#{week.week_start}..#{week.week_end} pub=#{week.publications} apoyos=#{week.new_supports} residentes=#{week.participating_residents}" }
+'
+bin/rails runner 'puts "se borrará: #{ActiveRecord::Base.connection_db_config.database}"'
+bin/rails db:drop
+unset DATABASE_URL RAILS_ENV
+```
+
 ## Decisiones de modelo
 
 - **Comunidad del usuario inmutable.** `User.building_id` es de solo lectura (`attr_readonly`) después de crear el registro. Los reclamos, apoyos, incidentes, sanciones y eventos validan que sus usuarios pertenezcan a la misma comunidad; si un usuario cambiara de comunidad, esos registros quedarían incoherentes. En la versión de Rails instalada, intentar asignar `building_id` o `building` a un usuario persistido lanza `ActiveRecord::ReadonlyAttributeError`, y `update_column`/`update_columns` lanzan `ActiveRecord::ActiveRecordError`. En todos los casos la comunidad guardada no cambia.

@@ -119,6 +119,18 @@ module Types
       build_report(from: from, to: to, top_limit: top_limit)
     end
 
+    field :usage_stats, Types::UsageStatsType, null: false, admin_only: true,
+      description: "Successful participation (publications, new supports, participating residents) of the admin's community in the period, recorded since the events exist." do
+      argument :from, GraphQL::Types::ISO8601Date, required: false, description: "First day (America/Santiago). Defaults per the README."
+      argument :to, GraphQL::Types::ISO8601Date, required: false, description: "Last day (America/Santiago). Defaults to today."
+    end
+
+    def usage_stats(from: nil, to: nil)
+      UsageReport.new(building_id: context[:current_user].building_id, period: ReportPeriod.new(from: from, to: to))
+    rescue ReportPeriod::InvalidError => e
+      raise Errors.invalid_period(e.reason)
+    end
+
     private
 
     # Runs inside the resolver, so authentication (RootField) always goes first.

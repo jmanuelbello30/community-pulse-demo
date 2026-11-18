@@ -116,7 +116,11 @@ class Complaint < ApplicationRecord
     # the records. A rejected text records its ModerationIncident and, when it
     # is the third in the window, the sanction; that transaction commits and
     # the rejection is raised afterwards, so neither is rolled back (a failing
-    # sanction rolls the incident back too). Raises RecordInvalid,
+    # sanction rolls the incident back too). A published complaint also records
+    # its UsageEvent (complaint_created) in that transaction, stamped with the
+    # same single time as the complaint; if the event fails, nothing is
+    # published. Retrying a createComplaint creates, and counts, another
+    # complaint: it is not idempotent. Raises RecordInvalid,
     # UserSanction::ActiveError and DailyLimitReachedError (no incident), and
     # LanguageRejectedError.
     #
@@ -149,8 +153,10 @@ class Complaint < ApplicationRecord
           next nil
         end
 
+        complaint.created_at = complaint.updated_at = now
         complaint.save!
         add_support_from!(complaint, author)
+        UsageEvent.record!(UsageEvent::COMPLAINT_CREATED, user: author, at: now)
         complaint.reload
       end
       raise LanguageRejectedError.new(rejection.fields, sanction_ends_at: sanction&.effective_ends_at) if rejection
@@ -163,9 +169,12 @@ class Complaint < ApplicationRecord
     # locked (SELECT ... FOR UPDATE) so concurrent supports of one complaint
     # are serialized; the unique index on complaint_supports is the last guard.
     # A user under an active sanction cannot support, not even repeat a support:
-    # UserSanction::ActiveError, checked before the complaint is looked up so
+    # UserSanction::ActiveError, raised before a missing complaint is reported so
     # the answer never depends on the complaint. Takes the user lock first, then
-    # the complaint lock (see open_for!), and reads the time after the user lock.
+    # the complaint lock (see open_for!), and reads the time once, after both
+    # locks, for the sanction check and for the UsageEvent. A new support
+    # records complaint_supported in the same transaction; repeating one
+    # records nothing.
     # Raises ActiveRecord::RecordNotFound when the complaint does not exist, is
     # hidden or belongs to another community. +complaint_id+ must be an Integer.
     def support!(complaint_id:, by:)
@@ -174,11 +183,12 @@ class Complaint < ApplicationRecord
 
       transaction do
         User.lock("FOR NO KEY UPDATE").find(by.id)
-        UserSanction.ensure_not_sanctioned!(by, Time.current.floor(6))
         complaint = visible_in(by.building_id).lock.find_by(id: complaint_id)
+        now = Time.current.floor(6)
+        UserSanction.ensure_not_sanctioned!(by, now)
         raise ActiveRecord::RecordNotFound, "Couldn't find Complaint" if complaint.nil?
 
-        add_support_from!(complaint, by)
+        UsageEvent.record!(UsageEvent::COMPLAINT_SUPPORTED, user: by, at: now) if add_support_from!(complaint, by)
         complaint.reload
       end
     end
@@ -297,12 +307,14 @@ class Complaint < ApplicationRecord
 
     # Must run inside the transaction of open_for! or support!. For an existing
     # complaint that transaction also holds the row lock taken by support!.
+    # Returns true when it added the support and false when it already existed.
     def add_support_from!(complaint, user)
       raise "add_support_from! must run inside a transaction" unless lease_connection.transaction_open?
-      return if ComplaintSupport.exists?(complaint_id: complaint.id, user_id: user.id)
+      return false if ComplaintSupport.exists?(complaint_id: complaint.id, user_id: user.id)
 
       ComplaintSupport.create!(complaint: complaint, user: user)
       update_counters(complaint.id, supports_count: 1)
+      true
     end
   end
 
