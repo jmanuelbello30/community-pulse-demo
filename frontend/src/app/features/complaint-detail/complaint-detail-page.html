@@ -1,0 +1,74 @@
+<div class="page">
+  <a class="back" routerLink="/resumen" queryParamsHandling="preserve">
+    <cp-icon name="arrow-left" /> Volver al resumen
+  </a>
+
+  @let state = store.state();
+  @if (state.kind === 'loading') {
+    <div role="status" aria-live="polite">
+      <span class="visually-hidden">Cargando el reclamo…</span>
+      <div class="skeleton" aria-hidden="true"></div>
+    </div>
+  } @else if (state.kind === 'error') {
+    @switch (state.failure) {
+      @case ('not-found') {
+        <cp-state-message
+          icon="inbox"
+          title="Reclamo no encontrado"
+          text="El reclamo no existe o ya no está disponible. Vuelve al resumen para elegir otro."
+        />
+      }
+      @case ('connection') {
+        <cp-state-message
+          tone="error"
+          icon="alert"
+          title="No pudimos cargar el reclamo"
+          text="Hubo un problema de conexión con el servidor. Inténtalo de nuevo."
+          actionLabel="Reintentar"
+          actionIcon="refresh"
+          (action)="reload()"
+        />
+      }
+      @default {
+        <cp-state-message
+          tone="error"
+          icon="alert"
+          title="Algo salió mal"
+          text="No pudimos mostrar el reclamo. Inténtalo de nuevo en unos minutos."
+          actionLabel="Reintentar"
+          actionIcon="refresh"
+          (action)="reload()"
+        />
+      }
+    }
+    <h1 #heading tabindex="-1" class="visually-hidden">Detalle del reclamo</h1>
+  } @else {
+    <article class="card">
+      <header>
+        <div class="chips">
+          <cp-category-chip [slug]="state.complaint.category.slug" [name]="state.complaint.category.name" />
+          <cp-status-chip [status]="state.complaint.status" />
+          @if (state.complaint.anonymous) {
+            <span class="anon"><cp-icon name="eye-off" /> Publicación anónima</span>
+          }
+          <cp-supports-chip class="supports" [count]="state.complaint.supportsCount" />
+        </div>
+        <h1 #heading tabindex="-1">{{ state.complaint.title }}</h1>
+        <p class="meta">
+          <span><cp-icon name="calendar" /> {{ date(state.complaint) }}</span>
+          @if (state.complaint.author; as author) {
+            <span>
+              <cp-icon name="users" />
+              {{ author.name }}@if (author.unit) { ({{ author.unit }}) }
+            </span>
+          }
+        </p>
+      </header>
+
+      <section aria-labelledby="description-title">
+        <h2 id="description-title" class="section-title">Descripción</h2>
+        <p class="description">{{ state.complaint.description }}</p>
+      </section>
+    </article>
+  }
+</div>

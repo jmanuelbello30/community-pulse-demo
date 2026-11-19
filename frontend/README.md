@@ -1,0 +1,57 @@
+# Frontend de Community Pulse
+
+Aplicación Angular (sin SSR) que consume la API de Rails por `POST /graphql`. Esta entrega incluye el login, la restauración y el cierre de sesión, el layout administrativo, el resumen del administrador y el detalle de reclamo de solo lectura. Las reglas de trabajo están en `AGENTS.md` y la skill `/angular-frontend`.
+
+## Requisitos
+
+- Node 24 de Linux. `frontend/mise.toml` lo fija para esta carpeta: `mise install` dentro de `frontend/`. Comprueba que `node` y `npm` salgan de Linux (`which node`), no de `/mnt/c`.
+- Angular 22 y TypeScript 6.0.x, fijados por `package-lock.json`. Compatibilidad según `angular.dev/reference/versions`.
+- Rails en `http://localhost:3000` con la base de desarrollo y los seeds cargados (ver el README de la raíz).
+
+## Uso
+
+```bash
+cd frontend
+npm ci                # instala según package-lock.json
+npm start             # http://localhost:4200, con proxy de /graphql hacia Rails (proxy.conf.json)
+npm run typecheck     # tipos y plantillas estrictas (ngc)
+npm run test:ci       # pruebas sin watch (Vitest, el runner que genera el CLI)
+npm run build         # build de producción en dist/
+```
+
+En desarrollo el navegador habla solo con `localhost:4200`; el proxy reenvía `/graphql` a Rails, por lo que no hace falta CORS. El despliegue de producción queda fuera de esta entrega.
+
+## Estructura
+
+- `src/app/core/graphql`: cliente único, decodificación en el borde de red, errores e interceptor.
+- `src/app/core/auth`: sesión (estados, época, restauración, logout) y guards.
+- `src/app/core/period`: períodos como días de calendario de America/Santiago, sin desplazamientos por UTC.
+- `src/app/layout`: layout administrativo (sidebar fijo en escritorio, drawer en móvil).
+- `src/app/features`: `login`, `summary`, `complaint-detail`, `session-screens`.
+- `src/app/shared`: componentes visuales y modelos compartidos.
+- `src/styles`: tokens (Civic Emerald) y base.
+
+## Sesión
+
+- El token vive en `sessionStorage` (por pestaña); la contraseña nunca se guarda. Al abrir, se restaura con `me`.
+- Solo un logout explícito o `UNAUTHENTICATED` terminan la sesión; un error de red conserva el token y ofrece reintentar.
+- Cada sesión tiene una época: las respuestas de una sesión anterior se descartan y no pueden cerrar ni restaurar otra.
+- Los guards solo organizan la navegación; Rails sigue autorizando. Un residente autenticado ve una pantalla que indica que esta entrega solo incluye el panel administrativo.
+- Si `signOut` falla, los datos locales se borran igualmente y el login avisa que no se pudo confirmar el cierre en el servidor.
+
+## Resumen y período
+
+- Una sola operación `complaintStats` alimenta todos los bloques (reduce solicitudes; no es una instantánea transaccional).
+- Selector: los últimos 12 meses; el mes actual llega hasta hoy. El período vive en la URL (`?from=YYYY-MM-DD&to=YYYY-MM-DD`) y se valida (fechas reales, orden, máximo 366 días). Un rango de la URL que no coincide con un mes se muestra como "Período personalizado"; uno inválido muestra un aviso y el mes actual. El período no cambia por sí solo para encontrar datos.
+- "Nuevos" son los reclamos pendientes de revisión. La tasa de resolución es resueltos sobre el total de reclamos creados en el período. Con total cero los conteos muestran 0 y la tasa "Sin datos".
+- Las categorías son un subconjunto (las 4 con más reclamos). La suma de apoyos corresponde a todo el período y no equivale a residentes únicos.
+- No se usan `usageStats` ni `assemblyReport`.
+
+## Diferencias con las referencias visuales
+
+- Contraste: botones y enlaces usan `#047857` (en lugar de `#059669`) para cumplir AA con texto blanco. Los textos de chips ámbar son más oscuros por la misma razón.
+- Sidebar de 18 rem (288 px) como en las capturas (DESIGN.md indica 260 px); desde 1024 px es fijo y por debajo es un drawer.
+- El selector de período está en el encabezado de la página, no en la barra superior.
+- Se omiten los datos que la API no entrega: etiqueta de "datos de demostración", ubicación del condominio, identificadores `REC-…`, última actualización, técnicos.
+
+Recursos y licencias: `LICENSES.md`.

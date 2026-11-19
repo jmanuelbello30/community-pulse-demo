@@ -80,6 +80,10 @@ Datos inventados para demostración en bases de desarrollo y test. No son creden
 
 Contraseña de demostración para los once usuarios: `demo-pulse-2026`.
 
+## Frontend
+
+El cliente web (Angular) vive en `frontend/`. Instalación, comandos, estructura de sesión y período, y diferencias con las referencias visuales están en [`frontend/README.md`](frontend/README.md). En desarrollo se ejecuta con `npm start` dentro de `frontend/` y reenvía `/graphql` a Rails en el puerto 3000.
+
 ## Autenticación por GraphQL
 
 Todas las operaciones van por `POST /graphql`. Solo `signIn` es público; `me` y `signOut` requieren una sesión válida. La sesión es un token aleatorio que viaja en `Authorization: Bearer <token>`. En la base solo se guarda su digest SHA-256 (`auth_tokens.token_digest`), nunca el token.

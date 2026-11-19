@@ -1,0 +1,133 @@
+<main class="login">
+  <section class="brand" aria-labelledby="brand-title">
+    <div class="brand-top">
+      <div class="brand-row">
+        <span class="brand-mark"><cp-logo-mark /></span>
+        <span class="brand-text">
+          <span class="brand-name">Community Pulse</span>
+          <span class="brand-tag">Plataforma vecinal</span>
+        </span>
+      </div>
+
+      <div class="pitch">
+        <span class="pill">Gestión y convivencia</span>
+        <h2 id="brand-title" class="slogan">
+          Escucha a tu comunidad.
+          <span class="slogan-accent">Decide con claridad.</span>
+        </h2>
+        <p class="lead lead-long">
+          Un espacio para reportar problemas, reunir apoyos y dar seguimiento a las soluciones de tu edificio o comunidad.
+        </p>
+        <p class="lead lead-short">
+          Reporta problemas, reúne apoyos y sigue las soluciones de tu comunidad.
+        </p>
+      </div>
+    </div>
+
+    <cp-login-illustration class="illustration" />
+
+    <p class="brand-foot">Acceso para residentes y administración</p>
+  </section>
+
+  <section class="panel">
+    <div class="panel-inner">
+      <header class="welcome">
+        <h1>Bienvenido</h1>
+        <p>Ingresa con tu cuenta para continuar</p>
+      </header>
+
+      @if (notice(); as message) {
+        <div class="banner banner-info" role="status">
+          <cp-icon name="alert" />
+          <p>{{ message }}</p>
+        </div>
+      }
+
+      @switch (problem()) {
+        @case ('invalid-credentials') {
+          <div class="banner banner-warning" role="alert">
+            <cp-icon name="alert" />
+            <div>
+              <p class="banner-title">Verifica tus datos</p>
+              <p>El correo electrónico o la contraseña no son correctos. Inténtalo nuevamente.</p>
+            </div>
+          </div>
+        }
+        @case ('connection') {
+          <div class="banner banner-danger" role="alert">
+            <cp-icon name="alert" />
+            <div>
+              <p class="banner-title">Problema de conexión</p>
+              <p>No pudimos conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.</p>
+              <button type="button" class="retry" (click)="submit()" [disabled]="submitting()">
+                <cp-icon name="refresh" /> Volver a intentar
+              </button>
+            </div>
+          </div>
+        }
+      }
+
+      <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
+        <div class="field">
+          <label for="email">Correo electrónico <span class="required" aria-hidden="true">*</span></label>
+          <div class="control" [class.invalid]="emailMissing">
+            <cp-icon name="mail" />
+            <input
+              #emailField
+              id="email"
+              type="email"
+              formControlName="email"
+              autocomplete="username"
+              inputmode="email"
+              placeholder="ejemplo@condominio.cl"
+              required
+              [attr.aria-invalid]="emailMissing"
+              [attr.aria-describedby]="emailMissing ? 'email-error' : null"
+            />
+          </div>
+          @if (emailMissing) {
+            <p id="email-error" class="field-error">El correo electrónico es obligatorio para ingresar.</p>
+          }
+        </div>
+
+        <div class="field">
+          <label for="password">Contraseña <span class="required" aria-hidden="true">*</span></label>
+          <div class="control" [class.invalid]="passwordMissing">
+            <cp-icon name="lock" />
+            <input
+              #passwordField
+              id="password"
+              [type]="showPassword() ? 'text' : 'password'"
+              formControlName="password"
+              autocomplete="current-password"
+              placeholder="Ingresa tu contraseña"
+              required
+              [attr.aria-invalid]="passwordMissing"
+              [attr.aria-describedby]="passwordMissing ? 'password-error' : null"
+            />
+            <button
+              type="button"
+              class="toggle"
+              (click)="togglePassword()"
+              [attr.aria-pressed]="showPassword()"
+              [attr.aria-label]="showPassword() ? 'Ocultar contraseña' : 'Mostrar contraseña'"
+            >
+              <cp-icon [name]="showPassword() ? 'eye-off' : 'eye'" />
+            </button>
+          </div>
+          @if (passwordMissing) {
+            <p id="password-error" class="field-error">Ingresa tu contraseña para continuar.</p>
+          }
+        </div>
+
+        <button type="submit" class="submit" [disabled]="submitting()" [attr.aria-busy]="submitting()">
+          @if (submitting()) {
+            <span class="spinner" aria-hidden="true"></span> Ingresando…
+          } @else {
+            Ingresar
+          }
+        </button>
+      </form>
+    </div>
+  </section>
+</main>

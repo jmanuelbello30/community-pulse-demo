@@ -1,0 +1,85 @@
+// Shared design tokens (Civic Emerald). Values follow the approved captures;
+// where DESIGN.md disagrees with them the difference is documented in README.md.
+:root {
+  // Brand greens
+  --color-forest: #134e3a; // admin sidebar
+  --color-forest-deep: #0e382b; // cards inside the sidebar
+  --color-forest-login: #064e3b; // login brand panel
+  --color-primary: #059669; // decorative fills, active indicators
+  --color-primary-strong: #047857; // buttons and links with text (AA on white)
+  --color-primary-strong-hover: #065f46;
+  --color-mint: #e6f4ea;
+  --color-mint-subtle: #d1fae5;
+  --color-mint-text: #6ee7b7; // accent on dark green
+
+  // Surfaces and text
+  --color-canvas: #f8fafb;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f1f5f9;
+  --color-border: #e5e7eb;
+  --color-border-strong: #cbd5e1;
+  --color-text: #111827;
+  --color-text-muted: #4b5563;
+  --color-text-subtle: #6b7280;
+  --color-on-dark: #ffffff;
+  --color-on-dark-muted: #cbd5e1;
+
+  // Status colors (text colors chosen for AA contrast on their tint)
+  --color-warning: #d97706;
+  --color-warning-text: #92400e;
+  --color-warning-bg: #fef3c7;
+  --color-warning-border: #fde68a;
+  --color-info: #2563eb;
+  --color-info-text: #1d4ed8;
+  --color-info-bg: #eff6ff;
+  --color-info-border: #dbeafe;
+  --color-category: #7c3aed;
+  --color-category-text: #6d28d9;
+  --color-category-bg: #f5f3ff;
+  --color-danger-text: #b91c1c;
+  --color-danger-bg: #fee2e2;
+  --color-danger-border: #fecaca;
+  --color-focus: #047857;
+
+  // Typography
+  --font-body: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-heading: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', system-ui, sans-serif;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.875rem;
+  --text-lg: 1rem;
+  --text-xl: 1.125rem;
+  --text-2xl: 1.375rem;
+  --text-3xl: 1.75rem;
+  --text-display: 2.25rem;
+
+  // Spacing
+  --space-xs: 0.25rem;
+  --space-sm: 0.5rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2.5rem;
+
+  // Radii and shadows
+  --radius-sm: 0.25rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --radius-full: 9999px;
+  --shadow-card: 0 1px 2px rgba(14, 56, 43, 0.04);
+  --shadow-overlay: 0 4px 12px -2px rgba(14, 56, 43, 0.06), 0 2px 6px -1px rgba(14, 56, 43, 0.04);
+  --shadow-modal: 0 20px 25px -5px rgba(14, 56, 43, 0.1), 0 8px 10px -6px rgba(14, 56, 43, 0.05);
+
+  // Layout
+  --layout-sidebar-width: 18rem;
+  --layout-header-height: 4rem;
+  --layout-content-max: 80rem;
+  --layout-gutter: 1rem;
+  --control-height: 2.75rem;
+}
+
+@media (min-width: 768px) {
+  :root {
+    --layout-gutter: 1.5rem;
+  }
+}

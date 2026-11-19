@@ -1,0 +1,91 @@
+<a class="skip-link" href="#main">Saltar al contenido</a>
+
+<aside
+  #sidebar
+  class="sidebar"
+  [class.open]="menuOpen()"
+  aria-label="Navegación principal"
+  (keydown)="trapFocus($event)"
+>
+  <div class="sidebar-body">
+    <div class="brand-row">
+      <span class="brand-mark"><cp-logo-mark /></span>
+      <span class="brand-text">
+        <span class="brand-name">Community Pulse</span>
+        <span class="brand-tag">Escucha y decide</span>
+      </span>
+      <button type="button" class="close" (click)="closeMenu()" aria-label="Cerrar menú">
+        <cp-icon name="close" />
+      </button>
+    </div>
+
+    @if (user(); as current) {
+      <div class="community">
+        <cp-icon name="building" />
+        <div>
+          <p class="community-label">Comunidad</p>
+          <p class="community-name">{{ current.communityName }}</p>
+        </div>
+      </div>
+    }
+
+    <nav aria-label="Secciones">
+      <p class="nav-title">Navegación principal</p>
+      <ul>
+        <li>
+          <a routerLink="/resumen" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: false }" ariaCurrentWhenActive="page">
+            <cp-icon name="grid" />
+            Resumen
+          </a>
+        </li>
+      </ul>
+    </nav>
+  </div>
+
+  @if (user(); as current) {
+    <div class="account">
+      <div class="account-row">
+        <span class="avatar" aria-hidden="true">{{ initials() }}</span>
+        <div class="account-text">
+          <p class="account-name">{{ current.name }}</p>
+          <p class="account-role">Administración</p>
+        </div>
+      </div>
+      <button type="button" class="logout" (click)="logout()">
+        <cp-icon name="log-out" />
+        Cerrar sesión
+      </button>
+    </div>
+  }
+</aside>
+
+@if (menuOpen()) {
+  <div class="backdrop" (click)="closeMenu()" aria-hidden="true"></div>
+}
+
+<div class="content" [attr.inert]="menuOpen() ? '' : null">
+  <header class="topbar">
+    <button
+      #menuButton
+      type="button"
+      class="menu"
+      (click)="openMenu()"
+      aria-label="Abrir menú"
+      [attr.aria-expanded]="menuOpen()"
+    >
+      <cp-icon name="menu" />
+    </button>
+    <nav class="crumbs" aria-label="Ubicación">
+      <ol>
+        <li>Comunidad</li>
+        @for (crumb of crumbs(); track $index) {
+          <li [attr.aria-current]="$last ? 'page' : null">{{ crumb }}</li>
+        }
+      </ol>
+    </nav>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <router-outlet />
+  </main>
+</div>

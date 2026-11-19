@@ -1,0 +1,93 @@
+<div class="page">
+  <header class="intro">
+    <div>
+      <h1>El pulso de tu comunidad</h1>
+      <p class="lead">
+        Visión consolidada de los reclamos y las prioridades de los vecinos para la toma de decisiones.
+      </p>
+    </div>
+
+    <div class="period">
+      <label for="period">Período</label>
+      <div class="select">
+        <cp-icon name="calendar" />
+        <select id="period" [value]="selectedKey()" (change)="changePeriod($event)">
+          @if (customLabel(); as label) {
+            <option [value]="customKey" selected disabled>{{ label }}</option>
+          }
+          @for (option of monthOptions; track option.key) {
+            <option [value]="option.key" [selected]="option.key === selectedKey()">{{ option.label }}</option>
+          }
+        </select>
+        <cp-icon name="chevron-down" class="caret" />
+      </div>
+    </div>
+  </header>
+
+  @if (invalidUrlPeriod()) {
+    <p class="notice" role="status">
+      Las fechas de la dirección no son válidas. Se muestra el mes actual; elige otro período en el selector.
+    </p>
+  }
+
+  @let state = store.state();
+  @if (state.kind === 'loading') {
+    <div class="loading" role="status" aria-live="polite">
+      <span class="visually-hidden">Cargando el resumen del período…</span>
+      <div class="skeleton-grid" aria-hidden="true">
+        @for (item of [1, 2, 3, 4]; track item) {
+          <div class="skeleton card-skel"></div>
+        }
+      </div>
+      <div class="skeleton wide" aria-hidden="true"></div>
+    </div>
+  } @else if (state.kind === 'error') {
+    @switch (state.failure) {
+      @case ('connection') {
+        <cp-state-message
+          tone="error"
+          icon="alert"
+          title="No pudimos cargar el resumen"
+          text="Hubo un problema de conexión con el servidor. Tus datos no cambiaron; inténtalo de nuevo."
+          actionLabel="Reintentar"
+          actionIcon="refresh"
+          (action)="reload()"
+        />
+      }
+      @case ('invalid-period') {
+        <cp-state-message
+          tone="error"
+          icon="calendar"
+          title="El período no es válido"
+          text="El servidor rechazó el período indicado. Elige otro período en el selector."
+        />
+      }
+      @default {
+        <cp-state-message
+          tone="error"
+          icon="alert"
+          title="Algo salió mal"
+          text="No pudimos mostrar el resumen. Inténtalo de nuevo en unos minutos."
+          actionLabel="Reintentar"
+          actionIcon="refresh"
+          (action)="reload()"
+        />
+      }
+    }
+  } @else {
+    <section class="block" aria-labelledby="kpi-title">
+      <div class="block-head">
+        <h2 id="kpi-title">Resumen de reclamos del período</h2>
+        <p class="subtle">Reclamos creados entre {{ state.view.periodLabel }}</p>
+      </div>
+      <cp-kpi-cards [view]="state.view" />
+    </section>
+
+    <div class="split">
+      <cp-weekly-chart [view]="state.view" />
+      <cp-category-block [view]="state.view" />
+    </div>
+
+    <cp-top-complaints [view]="state.view" />
+  }
+</div>
