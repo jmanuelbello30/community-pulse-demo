@@ -1,0 +1,206 @@
+// Paper (A4): only the report is printed, with the real table and patterns instead of colors.
+@media print {
+  .screen-only {
+    display: none !important;
+  }
+
+  .page {
+    display: block;
+    max-width: none;
+  }
+
+  .document {
+    display: block;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: #fff;
+    box-shadow: none;
+    color: #000;
+    font-size: 10pt;
+  }
+
+  .document > * + * {
+    margin-top: 5mm;
+  }
+
+  .hint,
+  .subtitle,
+  .facts dd.note,
+  .kpi-label,
+  .kpi-share,
+  .distribution-head,
+  .cat-count,
+  .foot-note {
+    color: #333;
+  }
+
+  .doc-head,
+  .section-head,
+  .kpi,
+  .cat,
+  .distribution,
+  .doc-foot,
+  .foot-note,
+  .facts {
+    break-inside: avoid;
+  }
+
+  .section-head {
+    break-after: avoid;
+  }
+
+  .facts,
+  .kpi,
+  .cat,
+  .distribution,
+  .foot-note,
+  .cat-icon,
+  .logo {
+    background: #fff !important;
+    border: 1px solid #555 !important;
+    color: #000 !important;
+  }
+
+  .kpi.total {
+    border: 2px solid #000 !important;
+  }
+
+  .kpi.total .kpi-label,
+  .kpi.total .kpi-share {
+    color: #000 !important;
+  }
+
+  .kpis {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 3mm;
+  }
+
+  .kpi.total {
+    grid-column: auto;
+  }
+
+  .cats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3mm;
+  }
+
+  .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  // Bars and swatches use patterns as well as color, so grayscale paper still tells them apart.
+  .seg,
+  .swatch,
+  .fill,
+  .bar,
+  .meter {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .bar,
+  .meter {
+    border: 1px solid #000;
+    background: #fff !important;
+  }
+
+  .s-NEW.seg,
+  .s-NEW.swatch {
+    background: #bbb !important;
+  }
+
+  .s-IN_REVIEW.seg,
+  .s-IN_REVIEW.swatch {
+    background: repeating-linear-gradient(45deg, #000 0 1px, #fff 1px 3px) !important;
+  }
+
+  .s-IN_PROGRESS.seg,
+  .s-IN_PROGRESS.swatch {
+    background: repeating-linear-gradient(90deg, #000 0 1px, #fff 1px 3px) !important;
+  }
+
+  .s-RESOLVED.seg,
+  .s-RESOLVED.swatch {
+    background: #000 !important;
+  }
+
+  .fill,
+  .fill.tone-info,
+  .fill.tone-warning,
+  .fill.tone-category,
+  .fill.tone-neutral {
+    background: #000 !important;
+  }
+
+  // The real table on paper, whatever the width of the window that prints it.
+  .table-wrap {
+    overflow: visible;
+    border: 0;
+    background: transparent;
+  }
+
+  table {
+    display: table !important;
+    width: 100%;
+    border: 1px solid #000;
+  }
+
+  thead {
+    position: static !important;
+    display: table-header-group !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    clip: auto !important;
+    background: #eee;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  tbody {
+    display: table-row-group !important;
+  }
+
+  tr {
+    display: table-row !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    border: 0;
+    padding: 0;
+    background: transparent !important;
+  }
+
+  thead tr {
+    background: #eee !important;
+  }
+
+  th,
+  td {
+    display: table-cell !important;
+    padding: 2.5mm 3mm;
+    border: 1px solid #999;
+    vertical-align: top;
+  }
+
+  td::before {
+    content: none !important;
+  }
+
+  td.num {
+    width: 12mm;
+    font-size: inherit;
+  }
+
+  .cat,
+  .kpi {
+    gap: 2mm;
+    padding: 2.5mm 3mm;
+  }
+
+  .doc-foot {
+    gap: 3mm;
+    padding-top: 4mm;
+    border-top: 1px solid #000;
+  }
+}

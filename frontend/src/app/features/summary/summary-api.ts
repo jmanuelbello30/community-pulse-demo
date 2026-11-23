@@ -36,7 +36,7 @@ const COMPLAINT_STATS: GraphqlOperation = {
 }`,
 };
 
-function decodeRanked(value: unknown, path: string): RankedComplaint {
+export function decodeRanked(value: unknown, path: string): RankedComplaint {
   const item = readObject(value, path);
   return {
     id: prop(item, 'id', path, readString),

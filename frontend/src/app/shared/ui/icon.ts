@@ -32,6 +32,8 @@ const PATHS = {
   park: 'M3 20h18M6 20V10l6-5 6 5v10M10 20v-5h4v5',
   broom: 'M15 3l-4 8M8 11h8l2 9H6zM9 15v5M12 15v5M15 15v5',
   tag: 'M4 4h8l8 8-8 8-8-8zM8.5 8.5v.01',
+  printer: 'M7 8V3h10v5M7 17H4v-7h16v7h-3M7 14h10v7H7z',
+  assembly: 'M4 20h16M6 20v-6h4v6M10 20V8h4v12M14 20v-9h4v9',
 } as const;
 
 export type IconName = keyof typeof PATHS;

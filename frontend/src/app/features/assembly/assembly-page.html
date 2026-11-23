@@ -1,0 +1,236 @@
+<div class="page">
+  <div class="actions screen-only">
+    <a class="back" routerLink="/resumen" [queryParams]="backParams()">
+      <cp-icon name="arrow-left" /> Volver al panel
+    </a>
+    <div class="actions-end">
+      <cp-period-select />
+      <button type="button" class="print" [disabled]="!canPrint()" (click)="print()">
+        <cp-icon name="printer" /> Imprimir reporte
+      </button>
+    </div>
+  </div>
+
+  @if (period.invalidUrlPeriod()) {
+    <p class="notice screen-only" role="status">
+      Las fechas de la dirección no son válidas. Se muestra el mes actual; elige otro período en el selector.
+    </p>
+  }
+
+  @let state = store.state();
+  @if (state.kind === 'loading') {
+    <div class="screen-only" role="status" aria-live="polite">
+      <span class="visually-hidden">Cargando el reporte…</span>
+      <div class="skeleton" aria-hidden="true"></div>
+    </div>
+  } @else if (state.kind === 'error') {
+    <div class="screen-only">
+      @switch (state.failure) {
+        @case ('connection') {
+          <cp-state-message
+            tone="error"
+            icon="alert"
+            title="No pudimos cargar el reporte"
+            text="Hubo un problema de conexión con el servidor. Inténtalo de nuevo."
+            actionLabel="Reintentar"
+            actionIcon="refresh"
+            (action)="reload()"
+          />
+        }
+        @case ('invalid-period') {
+          <cp-state-message
+            tone="error"
+            icon="calendar"
+            title="El período no es válido"
+            text="El servidor rechazó el período indicado. Elige otro período en el selector."
+          />
+        }
+        @default {
+          <cp-state-message
+            tone="error"
+            icon="alert"
+            title="Algo salió mal"
+            text="No pudimos generar el reporte. Inténtalo de nuevo en unos minutos."
+            actionLabel="Reintentar"
+            actionIcon="refresh"
+            (action)="reload()"
+          />
+        }
+      }
+    </div>
+  } @else {
+    @let view = state.view;
+    <article class="document" aria-labelledby="report-title">
+      <header class="doc-head">
+        <div class="brand">
+          <span class="logo"><cp-logo-mark /></span>
+          <div>
+            <p class="eyebrow">Community Pulse</p>
+            <h1 id="report-title">Reporte para la asamblea</h1>
+            <p class="subtitle">Prioridades de la comunidad y estado de los reclamos del período.</p>
+          </div>
+        </div>
+
+        <dl class="facts">
+          <div>
+            <dt>Comunidad</dt>
+            <dd>{{ view.communityName }}</dd>
+          </div>
+          <div>
+            <dt>Período informado</dt>
+            <dd>{{ view.periodLabel }}</dd>
+            <dd class="note">
+              {{ view.days }} {{ view.days === 1 ? 'día' : 'días' }}@if (view.includesToday) {
+                · incluye hoy: las cifras pueden cambiar
+              }
+            </dd>
+          </div>
+          <div>
+            <dt>Generado el</dt>
+            <dd>{{ view.generatedAtLabel }}</dd>
+            <dd class="note">Hora de Santiago</dd>
+          </div>
+          @if (generatedBy(); as name) {
+            <div>
+              <dt>Generado por</dt>
+              <dd>{{ name }}</dd>
+            </div>
+          }
+        </dl>
+      </header>
+
+      <section class="section" aria-labelledby="states-title">
+        <div class="section-head">
+          <h2 id="states-title"><span class="bar-mark"></span>1. Resumen por estado</h2>
+          <p class="hint">Estado actual de los reclamos creados en el período, no resoluciones ocurridas dentro de él.</p>
+        </div>
+
+        <ul class="kpis">
+          <li class="kpi total">
+            <span class="kpi-label">Total</span>
+            <strong class="kpi-value tabular">{{ count(view.total) }}</strong>
+            <span class="kpi-share tabular">
+              {{ view.totalShare === null ? 'Sin datos' : share(view.totalShare) + ' de los reclamos' }}
+            </span>
+          </li>
+          @for (entry of view.statuses; track entry.status) {
+            <li class="kpi" [class]="'kpi s-' + entry.status">
+              <span class="kpi-label"><cp-icon [name]="statusIcon(entry.status)" /> {{ statusLabel(entry.status) }}</span>
+              <strong class="kpi-value tabular">{{ count(entry.count) }}</strong>
+              <span class="kpi-share tabular">{{ share(entry.share) }}</span>
+            </li>
+          }
+        </ul>
+
+        <div class="distribution">
+          <div class="distribution-head">
+            <span>Distribución por estado (total: {{ count(view.total) }} {{ view.total === 1 ? 'reclamo' : 'reclamos' }})</span>
+            <strong class="tabular">Tasa de resolución: {{ share(view.resolutionRate) }}</strong>
+          </div>
+          <div class="bar" role="img" [attr.aria-label]="distributionLabel(view)">
+            @if (view.hasData) {
+              @for (entry of view.statuses; track entry.status) {
+                <span class="seg" [class]="'seg s-' + entry.status" [style.width.%]="percent(entry.share)"></span>
+              }
+            }
+          </div>
+          @if (view.hasData) {
+            <ul class="legend">
+              @for (entry of view.statuses; track entry.status) {
+                <li>
+                  <span [class]="'swatch s-' + entry.status" aria-hidden="true"></span>
+                  {{ statusLabel(entry.status) }}
+                  <span class="tabular">{{ count(entry.count) }} ({{ share(entry.share) }})</span>
+                </li>
+              }
+            </ul>
+          }
+          <p class="hint">La tasa es la cantidad de reclamos resueltos sobre el total del período.</p>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="categories-title">
+        <div class="section-head">
+          <h2 id="categories-title"><span class="bar-mark"></span>2. Categorías más frecuentes</h2>
+          <p class="hint">Porcentajes sobre el total de reclamos del período.</p>
+        </div>
+
+        @if (view.categories.length > 0) {
+          <ul class="cats">
+            @for (row of view.categories; track row.slug) {
+              <li class="cat">
+                <div class="cat-head">
+                  <span class="cat-name">
+                    <span [class]="'cat-icon tone-' + categoryTone(row)"><cp-icon [name]="categoryIcon(row)" /></span>
+                    {{ row.name }}
+                  </span>
+                  <span class="cat-count tabular">
+                    <strong>{{ count(row.count) }}</strong>
+                    <span>{{ row.count === 1 ? 'reclamo' : 'reclamos' }} ({{ share(row.share) }})</span>
+                  </span>
+                </div>
+                <div class="meter" role="img" [attr.aria-label]="row.name + ': ' + row.count + ' reclamos, ' + share(row.share)">
+                  <span [class]="'fill tone-' + categoryTone(row)" [style.width.%]="percent(row.share)"></span>
+                </div>
+              </li>
+            }
+          </ul>
+        } @else {
+          <p class="empty">No hay reclamos en este período, así que no hay categorías que mostrar.</p>
+        }
+      </section>
+
+      <section class="section" aria-labelledby="ranking-title">
+        <div class="section-head">
+          <h2 id="ranking-title"><span class="bar-mark"></span>3. Reclamos con más apoyos</h2>
+          <p class="hint">Ordenados por apoyos; a igual número de apoyos, primero el reclamo más reciente.</p>
+        </div>
+
+        @if (view.ranking.length > 0) {
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col" class="num">N.º</th>
+                  <th scope="col">Reclamo</th>
+                  <th scope="col">Categoría</th>
+                  <th scope="col">Apoyos</th>
+                  <th scope="col">Estado</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (item of view.ranking; track item.id; let position = $index) {
+                  <tr>
+                    <td class="num tabular" data-label="N.º">{{ position + 1 }}</td>
+                    <td class="title" data-label="Reclamo">{{ item.title }}</td>
+                    <td data-label="Categoría">
+                      <cp-category-chip [slug]="item.category.slug" [name]="item.category.name" />
+                    </td>
+                    <td data-label="Apoyos"><cp-supports-chip [count]="item.affectedCount" /></td>
+                    <td data-label="Estado"><cp-status-chip [status]="item.status" /></td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+          <p class="hint table-note">
+            @if (view.rankingIsLimited) {
+              Se muestran los {{ view.ranking.length }} reclamos con más apoyos de {{ count(view.total) }} del período.
+            }
+            Los apoyos no representan residentes únicos: una persona puede apoyar varios reclamos.
+          </p>
+        } @else {
+          <p class="empty">No hay reclamos creados en el período seleccionado.</p>
+        }
+      </section>
+
+      <footer class="doc-foot">
+        <p class="foot-brand"><span class="logo small"><cp-logo-mark /></span> {{ view.communityName }} · Community Pulse</p>
+        <p class="foot-note">
+          Reporte informativo para apoyar la toma de decisiones en la asamblea. Incluye los reclamos visibles creados en
+          el período seleccionado, con sus estados y apoyos actualizados a la fecha de generación.
+        </p>
+      </footer>
+    </article>
+  }
+</div>

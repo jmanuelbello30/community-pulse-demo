@@ -57,7 +57,17 @@ En desarrollo el navegador habla solo con `localhost:4200`; el proxy reenvía `/
 - Borradores y envíos pendientes: cualquier navegación (otro reclamo, filtros, página, otra pantalla, recarga) pide confirmación mediante el guard de la ruta (`runGuardsAndResolvers: 'always'`) y `beforeunload`. Salir con un envío pendiente no cancela necesariamente la operación en el servidor.
 - Desde el detalle del resumen, "Gestionar este reclamo" lleva el origen validado en el *navigation state* para ofrecer "Volver al detalle del resumen" con el mismo período.
 
+## Reporte para la asamblea (`/asamblea`)
+
+- Una sola operación `assemblyReport` (mismas cifras que el resumen, calculadas por el mismo código del backend): comunidad, período efectivo, `generatedAt`, estados, categorías y los 10 reclamos con más apoyos. No usa `usageStats`. La pantalla se carga de forma diferida.
+- El período se elige con el mismo selector del resumen (`PeriodController` + `cp-period-select`): 12 meses, mes actual hasta hoy, `from`/`to` validados y "Período personalizado". «Asamblea» y «Resumen» del sidebar y «Volver al panel» conservan el período.
+- «Generado el» es el `generatedAt` de la respuesta mostrada (no cambia al imprimir); «Generado por» es el nombre de la sesión. No hay «datos de demostración» ni configuración para mostrarlos.
+- Se listan todas las categorías con reclamos, en el orden del backend. El ranking es de 10 filas y avisa cuando hay más reclamos en el período. Los apoyos no son residentes únicos.
+- **Impresión**: un único botón «Imprimir reporte» (`window.print()`; se puede guardar como PDF desde el diálogo), deshabilitado en carga y error. `@media print` en A4 oculta la navegación y los controles, restaura la tabla real con su encabezado repetido (aunque se imprima desde una ventana angosta), evita cortes dentro de tarjetas y filas, y usa bordes y tramas en lugar de depender del color de fondo.
+
 ## Diferencias con las referencias visuales
+
+- Reporte para la asamblea: se omiten «Datos de demostración», dirección y foto de perfil, «Administrador responsable» (se usa «Generado por»), «Vista previa para impresión», Participación, «Catálogo consistente», «Prioridad ciudadana», las descripciones de categorías, los subtítulos bajo cada reclamo y el «55 % en gestión o resueltos». El selector de período va en la barra de acciones, no en la cabecera.
 
 - Gestión de reclamos: se omiten el indicador de datos de demostración, el selector de período, los IDs `REC-…`, "Mostrando 1-4 de 40", la paginación numerada, "En gestión →", Participación y Asamblea. Las tarjetas muestran además la marca "Oculto". El estado se cambia con un selector nativo, como en la referencia.
 

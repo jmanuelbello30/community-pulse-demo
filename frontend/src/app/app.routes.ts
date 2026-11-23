@@ -32,6 +32,13 @@ export const routes: Routes = [
         title: 'Detalle del reclamo · Community Pulse',
       },
       {
+        path: 'asamblea',
+        // Lazy: the report and its print styles are not needed to open the other screens.
+        loadComponent: () => import('./features/assembly/assembly-page').then((module) => module.AssemblyPage),
+        data: { crumbs: ['Asamblea'] },
+        title: 'Asamblea · Community Pulse',
+      },
+      {
         path: 'reclamos',
         component: ManagementPage,
         data: { crumbs: ['Reclamos'] },

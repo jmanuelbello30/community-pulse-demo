@@ -315,3 +315,25 @@ main {
     padding: 0 var(--layout-gutter);
   }
 }
+
+// ---- Paper: only the page content is printed ----
+@media print {
+  .skip-link,
+  .sidebar,
+  .backdrop,
+  .topbar {
+    display: none !important;
+  }
+
+  :host {
+    min-height: 0;
+  }
+
+  .content {
+    margin-left: 0 !important;
+  }
+
+  main {
+    padding: 0 !important;
+  }
+}

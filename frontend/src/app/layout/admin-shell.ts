@@ -4,6 +4,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRouteSnapshot, NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map, startWith } from 'rxjs';
 import { SessionService } from '../core/auth/session.service';
+import { parsePeriodParams, rangeToQueryParams } from '../core/period/period';
 import { LogoMarkComponent } from '../shared/ui/brand';
 import { FOCUSABLE, trapTab } from '../shared/ui/focus-trap';
 import { IconComponent } from '../shared/ui/icon';
@@ -58,6 +59,22 @@ export class AdminShell {
       map(() => crumbsOf(this.router.routerState.snapshot.root)),
     ),
     { initialValue: [] },
+  );
+
+  /** The valid period of the current URL, so Resumen and Asamblea keep it when navigating between them. */
+  protected readonly periodParams = toSignal(
+    this.router.events.pipe(
+      filter((event) => event instanceof NavigationEnd),
+      startWith(null),
+      map(() => {
+        const query = this.router.parseUrl(this.router.url).queryParams;
+        const from: unknown = query['from'];
+        const to: unknown = query['to'];
+        const parsed = parsePeriodParams(typeof from === 'string' ? from : null, typeof to === 'string' ? to : null);
+        return parsed.kind === 'valid' ? rangeToQueryParams(parsed.range) : {};
+      }),
+    ),
+    { initialValue: {} },
   );
 
   constructor() {

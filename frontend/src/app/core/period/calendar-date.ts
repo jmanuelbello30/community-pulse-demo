@@ -151,3 +151,13 @@ export function formatInstantDateTime(isoDateTime: string): string {
   }
   return `${formatInstantDate(isoDateTime)}, ${TIME_FORMAT.format(instant)}`;
 }
+
+/** "23 de noviembre de 2026, 18:45 h" for an instant, in America/Santiago. */
+export function formatLongInstant(isoDateTime: string): string {
+  const instant = new Date(isoDateTime);
+  if (Number.isNaN(instant.getTime())) {
+    return '';
+  }
+  const date = todayInReportZone(instant);
+  return `${date.day} de ${monthName(date.month)} de ${date.year}, ${TIME_FORMAT.format(instant)} h`;
+}

@@ -33,7 +33,7 @@
       <p class="nav-title">Navegación principal</p>
       <ul>
         <li>
-          <a routerLink="/resumen" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: false }" ariaCurrentWhenActive="page">
+          <a routerLink="/resumen" [queryParams]="periodParams()" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: false }" ariaCurrentWhenActive="page">
             <cp-icon name="grid" />
             Resumen
           </a>
@@ -42,6 +42,12 @@
           <a routerLink="/reclamos" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: false }" ariaCurrentWhenActive="page">
             <cp-icon name="inbox" />
             Reclamos
+          </a>
+        </li>
+        <li>
+          <a routerLink="/asamblea" [queryParams]="periodParams()" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: false }" ariaCurrentWhenActive="page">
+            <cp-icon name="assembly" />
+            Asamblea
           </a>
         </li>
       </ul>

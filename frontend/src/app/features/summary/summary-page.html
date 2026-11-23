@@ -7,24 +7,10 @@
       </p>
     </div>
 
-    <div class="period">
-      <label for="period">Período</label>
-      <div class="select">
-        <cp-icon name="calendar" />
-        <select id="period" [value]="selectedKey()" (change)="changePeriod($event)">
-          @if (customLabel(); as label) {
-            <option [value]="customKey" selected disabled>{{ label }}</option>
-          }
-          @for (option of monthOptions; track option.key) {
-            <option [value]="option.key" [selected]="option.key === selectedKey()">{{ option.label }}</option>
-          }
-        </select>
-        <cp-icon name="chevron-down" class="caret" />
-      </div>
-    </div>
+    <cp-period-select />
   </header>
 
-  @if (invalidUrlPeriod()) {
+  @if (period.invalidUrlPeriod()) {
     <p class="notice" role="status">
       Las fechas de la dirección no son válidas. Se muestra el mes actual; elige otro período en el selector.
     </p>

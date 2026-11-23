@@ -79,3 +79,15 @@ a {
     transition-duration: 0.01ms !important;
   }
 }
+
+// A4 pages for anything printed (the assembly report is the only printable screen).
+@page {
+  size: A4 portrait;
+  margin: 14mm;
+}
+
+@media print {
+  body {
+    background: #fff;
+  }
+}
