@@ -135,3 +135,19 @@ export function formatInstantDate(isoDateTime: string): string {
   }
   return formatShortDate(todayInReportZone(instant));
 }
+
+const TIME_FORMAT = new Intl.DateTimeFormat('es-CL', {
+  timeZone: 'America/Santiago',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+/** "15 nov 2026, 09:30" for an instant, in America/Santiago. */
+export function formatInstantDateTime(isoDateTime: string): string {
+  const instant = new Date(isoDateTime);
+  if (Number.isNaN(instant.getTime())) {
+    return '';
+  }
+  return `${formatInstantDate(isoDateTime)}, ${TIME_FORMAT.format(instant)}`;
+}

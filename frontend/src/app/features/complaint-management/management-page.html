@@ -1,0 +1,225 @@
+<div class="page" [class.has-selection]="selectedId() !== null">
+  <header class="intro">
+    <div>
+      <h1>Gestión de reclamos</h1>
+      <p class="lead">Revisa, modera y da seguimiento a los reclamos y solicitudes de tu comunidad.</p>
+    </div>
+    @if (returnTo !== null) {
+      <a class="return" [href]="returnTo" (click)="goBackToSummary($event)">
+        <cp-icon name="arrow-left" /> Volver al detalle del resumen
+      </a>
+    }
+  </header>
+
+  <section class="filters" aria-label="Filtros del listado">
+    <div class="field">
+      <label for="filter-category" class="visually-hidden">Categoría</label>
+      <div class="select">
+        <select id="filter-category" (change)="onFilter('category', $event)">
+          <option value="" [selected]="filters().category === null">Todas las categorías</option>
+          @for (category of store.categories(); track category.id) {
+            <option [value]="category.id" [selected]="filters().category === category.id">{{ category.name }}</option>
+          }
+        </select>
+        <cp-icon name="chevron-down" class="caret" />
+      </div>
+    </div>
+    <div class="field">
+      <label for="filter-status" class="visually-hidden">Estado</label>
+      <div class="select">
+        <select id="filter-status" (change)="onFilter('status', $event)">
+          <option value="" [selected]="filters().status === null">Todos los estados</option>
+          @for (status of statuses; track status) {
+            <option [value]="statusValue(status)" [selected]="filters().status === status">{{ statusLabel(status) }}</option>
+          }
+        </select>
+        <cp-icon name="chevron-down" class="caret" />
+      </div>
+    </div>
+    <div class="field">
+      <label for="filter-visibility" class="visually-hidden">Visibilidad</label>
+      <div class="select">
+        <select id="filter-visibility" (change)="onFilter('visibility', $event)">
+          @for (option of visibilities; track option) {
+            <option [value]="option" [selected]="filters().visibility === option">
+              {{ option === 'all' ? 'Todos (visibles y ocultos)' : option === 'visible' ? 'Visibles' : 'Ocultos' }}
+            </option>
+          }
+        </select>
+        <cp-icon name="chevron-down" class="caret" />
+      </div>
+    </div>
+    @if (filtersActive()) {
+      <button type="button" class="clear" (click)="clearFilters()">Limpiar filtros</button>
+    }
+  </section>
+
+  @if (urlIgnored()) {
+    <p class="notice" role="status">
+      Algunos parámetros de la dirección no eran válidos y se ignoraron. Al cambiar un filtro o de página se corrigen.
+    </p>
+  }
+
+  <div class="workspace">
+    <section class="list-pane" aria-label="Listado de reclamos">
+      @let state = store.state();
+      @if (state.kind === 'loading') {
+        <div role="status" aria-live="polite">
+          <span class="visually-hidden">Cargando los reclamos…</span>
+          <div class="skeleton-list" aria-hidden="true">
+            @for (item of [1, 2, 3, 4]; track item) {
+              <div class="skeleton"></div>
+            }
+          </div>
+        </div>
+      } @else if (state.kind === 'error') {
+        @switch (state.failure) {
+          @case ('forbidden') {
+            <cp-state-message
+              tone="error"
+              icon="lock"
+              title="Sin permisos"
+              text="Tu cuenta no puede consultar la gestión de reclamos."
+            />
+          }
+          @case ('invalid-pagination') {
+            <cp-state-message
+              tone="error"
+              icon="alert"
+              title="La página solicitada no es válida"
+              text="La dirección tiene un cursor de paginación que ya no sirve. Vuelve al inicio del listado."
+              actionLabel="Ir a la primera página"
+              (action)="clearPage()"
+            />
+          }
+          @case ('connection') {
+            <cp-state-message
+              tone="error"
+              icon="alert"
+              title="No pudimos cargar los reclamos"
+              text="Hubo un problema de conexión con el servidor. Inténtalo de nuevo."
+              actionLabel="Reintentar"
+              actionIcon="refresh"
+              (action)="store.retry()"
+            />
+          }
+          @default {
+            <cp-state-message
+              tone="error"
+              icon="alert"
+              title="Algo salió mal"
+              text="No pudimos mostrar el listado. Inténtalo de nuevo en unos minutos."
+              actionLabel="Reintentar"
+              actionIcon="refresh"
+              (action)="store.retry()"
+            />
+          }
+        }
+      } @else {
+        @if (state.notice === 'page-moved') {
+          <p class="notice" role="status">
+            La página que pediste ya no tiene reclamos (cambiaron desde que la abriste). Mostramos la más cercana; los
+            filtros no cambiaron.
+          </p>
+        } @else if (state.notice === 'category-unknown') {
+          <p class="notice" role="status">
+            La categoría de la dirección no existe, así que se quitó ese filtro y se muestra la primera página.
+          </p>
+        }
+
+        @if (state.page.items.length === 0) {
+          @if (filtersActive()) {
+            <cp-state-message
+              icon="inbox"
+              title="Ningún reclamo coincide con estos filtros"
+              text="Prueba con otros filtros o limpia los actuales."
+              actionLabel="Limpiar filtros"
+              (action)="clearFilters()"
+            />
+          } @else {
+            <cp-state-message
+              icon="inbox"
+              title="Aún no hay reclamos"
+              text="Cuando los residentes publiquen reclamos, aparecerán aquí."
+            />
+          }
+        } @else {
+          <ul class="cards">
+            @for (item of state.page.items; track item.id) {
+              <li>
+                <a
+                  class="card"
+                  [class.selected]="item.id === selectedId()"
+                  [routerLink]="['/reclamos', item.id]"
+                  queryParamsHandling="preserve"
+                  [attr.aria-current]="item.id === selectedId() ? 'true' : null"
+                >
+                  <span class="card-top">
+                    <span class="chips">
+                      <cp-category-chip [slug]="item.category.slug" [name]="item.category.name" />
+                      <cp-status-chip [status]="item.status" />
+                      @if (item.hidden) {
+                        <span class="flag"><cp-icon name="eye-off" /> Oculto</span>
+                      }
+                    </span>
+                    <cp-supports-chip [count]="item.supportsCount" />
+                  </span>
+                  <span class="card-title">{{ item.title }}</span>
+                  <span class="card-foot">
+                    <span>{{ date(item.createdAt) }}</span>
+                    <cp-icon name="chevron-right" />
+                  </span>
+                </a>
+              </li>
+            }
+          </ul>
+        }
+
+        @if (state.page.pageInfo.hasPreviousPage || state.page.pageInfo.hasNextPage) {
+          <nav class="pager" aria-label="Paginación del listado">
+            <button
+              type="button"
+              [disabled]="!state.page.pageInfo.hasPreviousPage"
+              (click)="goTo('previous', state.page.pageInfo)"
+            >
+              <cp-icon name="arrow-left" /> Anterior
+            </button>
+            <button type="button" [disabled]="!state.page.pageInfo.hasNextPage" (click)="goTo('next', state.page.pageInfo)">
+              Siguiente <cp-icon name="chevron-right" />
+            </button>
+          </nav>
+        }
+      }
+    </section>
+
+    <section class="detail-pane" aria-label="Detalle y gestión del reclamo">
+      <router-outlet />
+      @if (selectedId() === null) {
+        <cp-state-message
+          icon="inbox"
+          title="Selecciona un reclamo"
+          text="Elige un reclamo del listado para ver su detalle y su historial, y gestionarlo."
+        />
+      }
+    </section>
+  </div>
+</div>
+
+@if (work.prompt(); as prompt) {
+  <cp-modal heading="¿Salir de este reclamo?" describedBy="leave-description" (dismissed)="work.answer(false)">
+    <p id="leave-description">
+      @if (prompt === 'pending') {
+        Hay un envío en curso. Si sales ahora no verás su resultado aquí, y salir no cancela necesariamente la
+        operación en el servidor: podría completarse igualmente.
+      } @else {
+        Tienes cambios sin guardar en este reclamo. Si sales, se descartarán.
+      }
+    </p>
+    <div class="dialog-actions">
+      <button type="button" class="primary" data-autofocus (click)="work.answer(false)">Seguir aquí</button>
+      <button type="button" class="secondary" (click)="work.answer(true)">
+        {{ prompt === 'pending' ? 'Salir de todos modos' : 'Salir y descartar' }}
+      </button>
+    </div>
+  </cp-modal>
+}

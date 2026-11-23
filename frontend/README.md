@@ -47,7 +47,19 @@ En desarrollo el navegador habla solo con `localhost:4200`; el proxy reenvía `/
 - Las categorías son un subconjunto (las 4 con más reclamos). La suma de apoyos corresponde a todo el período y no equivale a residentes únicos.
 - No se usan `usageStats` ni `assemblyReport`.
 
+## Gestión de reclamos (`/reclamos`)
+
+- Listado con filtros de categoría, estado y visibilidad (por defecto "Todos") y paginación del servidor con Anterior/Siguiente (`first/after` y `last/before`). No hay total de páginas porque el contrato no lo entrega. Filtros, página y reclamo abierto viven en la URL (`/reclamos/:id?category=&status=&visibility=&after=|before=`) y se validan; un valor inválido se ignora y se avisa. No se hereda el período del resumen.
+- Desde 1280 px, listado (45 %) y detalle (55 %) lado a lado; por debajo, vistas separadas y "Volver al listado" conserva filtros y página.
+- Las páginas vacías se recuperan con un plan fijo y finito, sin cambiar filtros: un cursor `after` vacío prueba `before` en la misma posición y luego la primera página; un `before` vacío prueba la primera página. Se avisa que la página se movió.
+- Detalle con historial más antiguo primero, de 10 en 10 ("Cargar más cambios", sin duplicados por `id`). Tras un cambio de estado el historial se vuelve a leer desde la primera página y se avisa si había más cargado.
+- Cambio de estado, ocultar (motivo obligatorio, máximo 500 caracteres Unicode) y restaurar. Nada se reintenta solo: ante una falla de red o del servidor el resultado es incierto y las acciones quedan bloqueadas hasta "Comprobar estado actual". Los mensajes de éxito salen de la respuesta del servidor.
+- Borradores y envíos pendientes: cualquier navegación (otro reclamo, filtros, página, otra pantalla, recarga) pide confirmación mediante el guard de la ruta (`runGuardsAndResolvers: 'always'`) y `beforeunload`. Salir con un envío pendiente no cancela necesariamente la operación en el servidor.
+- Desde el detalle del resumen, "Gestionar este reclamo" lleva el origen validado en el *navigation state* para ofrecer "Volver al detalle del resumen" con el mismo período.
+
 ## Diferencias con las referencias visuales
+
+- Gestión de reclamos: se omiten el indicador de datos de demostración, el selector de período, los IDs `REC-…`, "Mostrando 1-4 de 40", la paginación numerada, "En gestión →", Participación y Asamblea. Las tarjetas muestran además la marca "Oculto". El estado se cambia con un selector nativo, como en la referencia.
 
 - Contraste: botones y enlaces usan `#047857` (en lugar de `#059669`) para cumplir AA con texto blanco. Los textos de chips ámbar son más oscuros por la misma razón.
 - Sidebar de 18 rem (288 px) como en las capturas (DESIGN.md indica 260 px); desde 1024 px es fijo y por debajo es un drawer.

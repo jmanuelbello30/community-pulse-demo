@@ -69,6 +69,14 @@
         <h2 id="description-title" class="section-title">Descripción</h2>
         <p class="description">{{ state.complaint.description }}</p>
       </section>
+
+      <a
+        class="manage"
+        [routerLink]="['/reclamos', state.complaint.id]"
+        [state]="{ returnTo: router.url }"
+      >
+        <cp-icon name="inbox" /> Gestionar este reclamo
+      </a>
     </article>
   }
 </div>

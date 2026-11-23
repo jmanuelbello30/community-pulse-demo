@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, effect, inject, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { map } from 'rxjs';
 import { formatInstantDate } from '../../core/period/calendar-date';
 import { CategoryChipComponent, StatusChipComponent, SupportsChipComponent } from '../../shared/ui/chips';
@@ -26,6 +26,8 @@ import { ComplaintApi, ComplaintDetail, ComplaintDetailStore } from './complaint
 export class ComplaintDetailPage {
   protected readonly store = inject(ComplaintDetailStore);
   private readonly route = inject(ActivatedRoute);
+  /** The current URL travels to the management screen so it can offer the way back (with the period). */
+  protected readonly router = inject(Router);
   private readonly injector = inject(Injector);
   private readonly heading = viewChild<ElementRef<HTMLElement>>('heading');
 

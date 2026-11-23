@@ -1,6 +1,9 @@
 import { Routes } from '@angular/router';
 import { adminGuard, authenticatedGuard, guestGuard, unavailableGuard } from './core/auth/guards';
 import { ComplaintDetailPage } from './features/complaint-detail/complaint-detail-page';
+import { ManagementDetail } from './features/complaint-management/management-detail';
+import { ManagementPage } from './features/complaint-management/management-page';
+import { unsavedWorkGuard } from './features/complaint-management/unsaved-work';
 import { LoginPage } from './features/login/login-page';
 import { ConnectionPage, NotAvailablePage } from './features/session-screens/session-screens';
 import { SummaryPage } from './features/summary/summary-page';
@@ -27,6 +30,22 @@ export const routes: Routes = [
         component: ComplaintDetailPage,
         data: { crumbs: ['Resumen', 'Detalle del reclamo'] },
         title: 'Detalle del reclamo · Community Pulse',
+      },
+      {
+        path: 'reclamos',
+        component: ManagementPage,
+        data: { crumbs: ['Reclamos'] },
+        title: 'Reclamos · Community Pulse',
+        children: [
+          {
+            path: ':id',
+            component: ManagementDetail,
+            data: { crumbs: ['Reclamos', 'Detalle del reclamo'] },
+            // 'always' also runs the guard when only the id, filters or page change.
+            runGuardsAndResolvers: 'always',
+            canDeactivate: [unsavedWorkGuard],
+          },
+        ],
       },
     ],
   },

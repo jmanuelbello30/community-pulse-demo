@@ -6,16 +6,21 @@ export const GRAPHQL_ERROR_CODES = [
   'INVALID_PERIOD',
   'VALIDATION_ERROR',
   'INVALID_VARIABLES',
+  'INVALID_PAGINATION',
   'UNKNOWN',
 ] as const;
 
 export type GraphqlErrorCode = (typeof GRAPHQL_ERROR_CODES)[number];
+
+/** Per-argument validation details, e.g. { note: ['too_long'] }. */
+export type ErrorDetails = Readonly<Record<string, readonly string[]>>;
 
 /** The server answered, and the answer was an error defined by the API contract. */
 export class GraphqlOperationError extends Error {
   constructor(
     readonly code: GraphqlErrorCode,
     message: string,
+    readonly details: ErrorDetails | null = null,
   ) {
     super(message);
     this.name = 'GraphqlOperationError';

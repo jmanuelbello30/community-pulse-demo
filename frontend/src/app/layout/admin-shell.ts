@@ -5,9 +5,8 @@ import { ActivatedRouteSnapshot, NavigationEnd, Router, RouterLink, RouterLinkAc
 import { filter, map, startWith } from 'rxjs';
 import { SessionService } from '../core/auth/session.service';
 import { LogoMarkComponent } from '../shared/ui/brand';
+import { FOCUSABLE, trapTab } from '../shared/ui/focus-trap';
 import { IconComponent } from '../shared/ui/icon';
-
-const FOCUSABLE = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function crumbsOf(snapshot: ActivatedRouteSnapshot): readonly string[] {
   let current: ActivatedRouteSnapshot | null = snapshot;
@@ -87,22 +86,9 @@ export class AdminShell {
 
   /** Keeps Tab inside the drawer while it is open. */
   protected trapFocus(event: KeyboardEvent): void {
-    if (!this.menuOpen() || event.key !== 'Tab') {
-      return;
-    }
-    const focusable = Array.from(this.sidebar()?.nativeElement.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = this.document.activeElement;
-    if (first === undefined || last === undefined) {
-      return;
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
+    const sidebar = this.sidebar()?.nativeElement;
+    if (this.menuOpen() && sidebar !== undefined) {
+      trapTab(event, sidebar, this.document.activeElement);
     }
   }
 

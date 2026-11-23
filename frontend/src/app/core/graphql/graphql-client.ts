@@ -3,7 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import { SessionIdentity } from '../auth/session-identity';
 import { Decoder, ResponseShapeError, isObject, readArray, readObject } from './decode';
-import { GraphqlOperationError, GraphqlRequestError, toErrorCode } from './errors';
+import { ErrorDetails, GraphqlOperationError, GraphqlRequestError, toErrorCode } from './errors';
 
 export const GRAPHQL_ENDPOINT = '/graphql';
 
@@ -90,12 +90,27 @@ export class GraphqlClient {
   }
 }
 
+function readDetails(value: unknown): ErrorDetails | null {
+  if (!isObject(value)) {
+    return null;
+  }
+  const details: Record<string, readonly string[]> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (Array.isArray(entry)) {
+      const items: readonly unknown[] = entry;
+      details[key] = items.filter((item): item is string => typeof item === 'string');
+    }
+  }
+  return details;
+}
+
 function readErrorItem(value: unknown, path: string): GraphqlOperationError {
   const item = readObject(value, path);
   const message = typeof item['message'] === 'string' ? item['message'] : 'GraphQL error';
   const extensions = item['extensions'];
   const code = isObject(extensions) ? toErrorCode(extensions['code']) : 'UNKNOWN';
-  return new GraphqlOperationError(code, message);
+  const details = isObject(extensions) ? readDetails(extensions['details']) : null;
+  return new GraphqlOperationError(code, message, details);
 }
 
 /** Returns `data` or throws the first GraphQL error of the response. */

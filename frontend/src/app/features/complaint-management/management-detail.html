@@ -1,0 +1,335 @@
+<div class="panel">
+  <a class="back" routerLink="/reclamos" queryParamsHandling="preserve">
+    <cp-icon name="arrow-left" /> Volver al listado
+  </a>
+
+  @let state = store.state();
+  @if (state.kind === 'loading') {
+    <div role="status" aria-live="polite">
+      <span class="visually-hidden">Cargando el reclamo…</span>
+      <div class="skeleton" aria-hidden="true"></div>
+    </div>
+  } @else if (state.kind === 'error') {
+    @switch (state.failure) {
+      @case ('not-found') {
+        <cp-state-message
+          icon="inbox"
+          title="Reclamo no encontrado"
+          text="El reclamo no existe o ya no está disponible. Elige otro del listado."
+        />
+      }
+      @case ('forbidden') {
+        <cp-state-message
+          tone="error"
+          icon="lock"
+          title="Sin permisos"
+          text="Tu cuenta no puede gestionar reclamos."
+        />
+      }
+      @case ('connection') {
+        <cp-state-message
+          tone="error"
+          icon="alert"
+          title="No pudimos cargar el reclamo"
+          text="Hubo un problema de conexión con el servidor. Inténtalo de nuevo."
+          actionLabel="Reintentar"
+          actionIcon="refresh"
+          (action)="store.reload()"
+        />
+      }
+      @default {
+        <cp-state-message
+          tone="error"
+          icon="alert"
+          title="Algo salió mal"
+          text="No pudimos mostrar el reclamo. Inténtalo de nuevo en unos minutos."
+          actionLabel="Reintentar"
+          actionIcon="refresh"
+          (action)="store.reload()"
+        />
+      }
+    }
+    <h2 #heading tabindex="-1" class="visually-hidden">Detalle del reclamo</h2>
+  } @else {
+    @let complaint = state.complaint;
+    @let history = state.history;
+    @let draft = store.draft();
+    @let problems = store.problems();
+
+    <header class="head">
+      <div class="chips">
+        <cp-category-chip [slug]="complaint.category.slug" [name]="complaint.category.name" />
+        <cp-status-chip [status]="complaint.status" />
+        @if (complaint.anonymous) {
+          <span class="anon"><cp-icon name="eye-off" /> Publicación anónima</span>
+        }
+        <cp-supports-chip class="supports" [count]="complaint.supportsCount" />
+      </div>
+      <h2 #heading tabindex="-1" class="title">{{ complaint.title }}</h2>
+      <p class="meta">
+        <span><cp-icon name="calendar" /> {{ date(complaint.createdAt) }}</span>
+        @if (complaint.author; as author) {
+          <span>
+            <cp-icon name="users" />
+            {{ author.name }}@if (author.unit) { ({{ author.unit }}) }
+          </span>
+        }
+      </p>
+      <p class="description">{{ complaint.description }}</p>
+    </header>
+
+    @if (complaint.hiding; as hiding) {
+      <section class="hidden-banner" aria-labelledby="hidden-title">
+        <h3 id="hidden-title"><cp-icon name="eye-off" /> Reclamo oculto</h3>
+        <p>
+          Oculto el {{ dateTime(hiding.at) }}@if (hiding.by) { por {{ hiding.by }}}. No aparece en las consultas
+          públicas ni en el resumen de reclamos visibles.
+        </p>
+        <p class="reason"><span class="label">Motivo:</span> {{ hiding.reason }}</p>
+      </section>
+    }
+
+    @if (outsideFilters()) {
+      <p class="notice" role="status">Este reclamo ya no coincide con los filtros del listado.</p>
+    }
+
+    <div class="live" role="status" aria-live="polite">
+      @if (store.feedback(); as feedback) {
+        @if (feedback.tone !== 'error') {
+          <p class="feedback" [class.success]="feedback.tone === 'success'">
+            <cp-icon name="check-circle" /> {{ feedback.text }}
+          </p>
+        }
+      }
+    </div>
+    <div class="live" role="alert">
+      @if (store.feedback(); as feedback) {
+        @if (feedback.tone === 'error' && store.dialog() === null) {
+          <p class="feedback error"><cp-icon name="alert" /> {{ feedback.text }}</p>
+        }
+      }
+      @if (store.forbidden()) {
+        <p class="feedback error">
+          <cp-icon name="alert" /> Tu cuenta no tiene permiso para esta acción. Los controles de gestión se desactivaron.
+        </p>
+      }
+    </div>
+
+    @if (store.uncertain(); as uncertain) {
+      <section class="uncertain" aria-labelledby="uncertain-title">
+        <h3 id="uncertain-title"><cp-icon name="alert" /> No pudimos confirmar el resultado</h3>
+        <p>
+          La conexión falló mientras se enviaba la acción, así que no sabemos si el servidor la aplicó. No se reintentará
+          sola. Comprueba el estado actual del reclamo antes de volver a enviar; lo que escribiste se conserva.
+        </p>
+        @if (uncertain.checkFailed) {
+          <p class="error-text" role="alert">No se pudo comprobar el estado. Inténtalo de nuevo.</p>
+        }
+        <button type="button" class="secondary" [disabled]="uncertain.checking" (click)="store.checkCurrentState()">
+          <cp-icon name="refresh" /> {{ uncertain.checking ? 'Comprobando…' : 'Comprobar estado actual' }}
+        </button>
+      </section>
+    }
+
+    @if (draft !== null) {
+      <section class="block" aria-labelledby="status-title">
+        <h3 id="status-title" class="block-title">Cambiar estado operacional</h3>
+        <form (submit)="submitStatus($event)" novalidate>
+          <div class="field">
+            <label for="status">Nuevo estado</label>
+            <div class="select">
+              <select id="status" [disabled]="store.submitting()" (change)="onStatus($event)">
+                @for (status of statuses; track status) {
+                  <option [value]="status" [selected]="status === draft.status">
+                    {{ statusLabel(status) }}{{ status === complaint.status ? ' (actual)' : '' }}
+                  </option>
+                }
+              </select>
+              <cp-icon name="chevron-down" class="caret" />
+            </div>
+            @if (reopening()) {
+              <p class="hint">Reabrirás un reclamo que estaba resuelto.</p>
+            }
+          </div>
+
+          <div class="field">
+            <label for="note">Nota de gestión (opcional)</label>
+            <textarea
+              id="note"
+              rows="3"
+              [value]="draft.note"
+              [disabled]="store.submitting()"
+              [attr.aria-invalid]="problems.note !== null ? 'true' : null"
+              [attr.aria-describedby]="problems.note !== null ? 'note-count note-error' : 'note-count'"
+              (input)="onNote($event)"
+            ></textarea>
+            <p id="note-count" class="count" [class.over]="problems.note !== null">
+              <span class="tabular">{{ store.noteLength() }}</span>/{{ noteMax }}
+            </p>
+            @if (problems.note; as problem) {
+              <p id="note-error" class="error-text">{{ problemText(problem, 'note') }}</p>
+            }
+          </div>
+
+          <button type="submit" class="primary wide" [disabled]="!canSave()" [attr.aria-busy]="store.submitting()">
+            <cp-icon name="check-circle" />
+            {{ store.submitting() ? 'Guardando…' : 'Guardar cambio de estado' }}
+          </button>
+        </form>
+      </section>
+    }
+
+    <section class="block" aria-labelledby="history-title">
+      <div class="block-head">
+        <h3 id="history-title" class="block-title">Historial de cambios de estado</h3>
+        @if (history.entries.length > 0) {
+          <span class="muted">
+            {{ history.entries.length }} {{ history.entries.length === 1 ? 'cambio' : 'cambios' }}
+            {{ history.hasMore ? 'cargados' : history.entries.length === 1 ? 'registrado' : 'registrados' }}
+          </span>
+        }
+      </div>
+
+      @if (history.stale) {
+        <p class="notice" role="status">
+          No pudimos actualizar el historial: podría faltar el cambio más reciente.
+          <button type="button" class="link" (click)="store.refreshHistory()">Reintentar</button>
+        </p>
+      }
+      @if (store.historyNotice(); as notice) {
+        <p class="notice" role="status">{{ notice }}</p>
+      }
+
+      @if (history.entries.length === 0) {
+        <p class="muted">Aún no hay cambios de estado registrados.</p>
+      } @else {
+        <ol class="timeline">
+          @for (entry of history.entries; track entry.id) {
+            <li>
+              <div class="entry-head">
+                <strong>De «{{ statusLabel(entry.fromStatus) }}» a «{{ statusLabel(entry.toStatus) }}»</strong>
+                <time class="muted" [attr.datetime]="entry.createdAt">{{ dateTime(entry.createdAt) }}</time>
+              </div>
+              @if (entry.changedBy) {
+                <p class="muted">Por {{ entry.changedBy }}</p>
+              }
+              @if (entry.note) {
+                <p class="note">{{ entry.note }}</p>
+              }
+            </li>
+          }
+        </ol>
+      }
+
+      @if (history.hasMore) {
+        <button type="button" class="secondary" [disabled]="history.loadingMore" (click)="store.loadMoreHistory()">
+          {{ history.loadingMore ? 'Cargando…' : 'Cargar más cambios' }}
+        </button>
+      }
+      @if (history.loadFailed) {
+        <p class="error-text" role="alert">No pudimos cargar más cambios. Lo ya cargado se conserva; inténtalo de nuevo.</p>
+      }
+    </section>
+
+    <section class="block last" aria-label="Visibilidad del reclamo">
+      @if (complaint.hiding === null) {
+        <button
+          #manageButton
+          type="button"
+          class="quiet danger"
+          [disabled]="store.blocked()"
+          (click)="store.openDialog('hide')"
+        >
+          <cp-icon name="eye-off" /> Ocultar reclamo
+        </button>
+      } @else {
+        <button
+          #manageButton
+          type="button"
+          class="secondary wide"
+          [disabled]="store.blocked()"
+          (click)="store.openDialog('restore')"
+        >
+          <cp-icon name="eye" /> Restaurar reclamo
+        </button>
+      }
+    </section>
+
+    @switch (store.dialog()) {
+      @case ('hide') {
+        <cp-modal
+          heading="Ocultar reclamo"
+          describedBy="hide-description"
+          [busy]="store.submitting()"
+          (dismissed)="store.cancelDialog()"
+        >
+          <p id="hide-description">
+            El reclamo dejará de aparecer en las consultas públicas y en el resumen de reclamos visibles, pero seguirá
+            disponible en la gestión administrativa. Las estadísticas históricas de participación conservan sus eventos.
+            Podrás restaurarlo cuando quieras.
+          </p>
+          <form class="dialog-form" (submit)="submitHide($event)" novalidate>
+            <div class="field">
+              <label for="reason">Motivo (obligatorio)</label>
+              <textarea
+                id="reason"
+                rows="4"
+                data-autofocus
+                [value]="store.reason()"
+                [disabled]="store.submitting()"
+                [attr.aria-invalid]="problems.reason !== null ? 'true' : null"
+                [attr.aria-describedby]="problems.reason !== null ? 'reason-count reason-error' : 'reason-count'"
+                (input)="onReason($event)"
+              ></textarea>
+              <p id="reason-count" class="count" [class.over]="problems.reason === 'too_long'">
+                <span class="tabular">{{ store.reasonLength() }}</span>/{{ reasonMax }}
+              </p>
+              @if (problems.reason; as problem) {
+                <p id="reason-error" class="error-text">{{ problemText(problem, 'reason') }}</p>
+              }
+            </div>
+            @if (store.feedback(); as feedback) {
+              @if (feedback.tone === 'error') {
+                <p class="error-text" role="alert">{{ feedback.text }}</p>
+              }
+            }
+            <div class="dialog-actions">
+              <button type="button" class="secondary" [disabled]="store.submitting()" (click)="store.cancelDialog()">
+                Cancelar
+              </button>
+              <button type="submit" class="primary danger-fill" [disabled]="store.submitting()" [attr.aria-busy]="store.submitting()">
+                {{ store.submitting() ? 'Ocultando…' : 'Ocultar reclamo' }}
+              </button>
+            </div>
+          </form>
+        </cp-modal>
+      }
+      @case ('restore') {
+        <cp-modal
+          heading="Restaurar reclamo"
+          describedBy="restore-description"
+          [busy]="store.submitting()"
+          (dismissed)="store.cancelDialog()"
+        >
+          <p id="restore-description">
+            El reclamo volverá a estar disponible para los residentes: aparecerá de nuevo en los listados, las búsquedas
+            y el resumen de reclamos visibles. Se mantienen su estado y su historial.
+          </p>
+          @if (store.feedback(); as feedback) {
+            @if (feedback.tone === 'error') {
+              <p class="error-text" role="alert">{{ feedback.text }}</p>
+            }
+          }
+          <div class="dialog-actions">
+            <button type="button" class="secondary" data-autofocus [disabled]="store.submitting()" (click)="store.cancelDialog()">
+              Cancelar
+            </button>
+            <button type="button" class="primary" [disabled]="store.submitting()" [attr.aria-busy]="store.submitting()" (click)="store.restore()">
+              {{ store.submitting() ? 'Restaurando…' : 'Restaurar reclamo' }}
+            </button>
+          </div>
+        </cp-modal>
+      }
+    }
+  }
+</div>

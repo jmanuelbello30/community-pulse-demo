@@ -12,6 +12,10 @@ export class ResponseShapeError extends Error {
 
 export type Decoder<T> = (value: unknown, path: string) => T;
 
+export function nullable<T>(decoder: Decoder<T>): Decoder<T | null> {
+  return (value, path) => (value === null ? null : decoder(value, path));
+}
+
 export function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
