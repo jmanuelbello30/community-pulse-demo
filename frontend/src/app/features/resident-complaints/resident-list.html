@@ -1,0 +1,186 @@
+<header class="intro">
+  <div>
+    <p class="eyebrow">Portal de copropietarios · Ley 21.442</p>
+    <h1>Tu comunidad, tus prioridades</h1>
+    <p class="intro-text">
+      Revisa si otro vecino ya reportó el problema y suma tu apoyo, o publica un nuevo reclamo para
+      la administración.
+    </p>
+  </div>
+  @if (sanction.blocked()) {
+    <button class="publish" type="button" disabled>
+      <cp-icon name="lock" /> Publicar un reclamo
+    </button>
+  } @else {
+    <a class="publish" routerLink="/residente/reclamos/nuevo" queryParamsHandling="preserve">
+      <span class="plus" aria-hidden="true">+</span> Publicar un reclamo
+    </a>
+  }
+</header>
+@if (sanction.blocked()) {
+  <p class="warning" role="status">
+    Tu cuenta tiene una restricción temporal. Puedes consultar los reclamos, pero no publicar ni
+    apoyar.
+  </p>
+}
+
+<div class="filters" role="group" aria-label="Filtros de reclamos">
+  <label
+    >Categoría
+    <select (change)="filter('category', $event)">
+      <option value="" [selected]="!query().category">Todas las categorías</option>
+      @if (categoryMissing()) {
+        <option [value]="query().category" selected>Categoría seleccionada</option>
+      }
+      @for (category of categories(); track category.id) {
+        <option [value]="category.id" [selected]="query().category === category.id">
+          {{ category.name }}
+        </option>
+      }
+    </select>
+  </label>
+  <label
+    >Estado
+    <select (change)="filter('status', $event)">
+      <option value="" [selected]="!query().status">Todos los estados</option>
+      @for (status of statuses; track status) {
+        <option [value]="status.toLowerCase()" [selected]="query().status === status">
+          {{ label(status) }}
+        </option>
+      }
+    </select>
+  </label>
+  @if (categoryState() === 'loading') {
+    <p class="catalog" role="status">Cargando categorías…</p>
+  } @else if (categoryState() === 'error') {
+    <p class="catalog" role="status">No pudimos cargar las categorías.</p>
+    <button class="secondary" type="button" (click)="retryCategories()">
+      Reintentar categorías
+    </button>
+  }
+</div>
+
+@let view = state();
+@switch (view.kind) {
+  @case ('loading') {
+    <p role="status" class="loading">Cargando reclamos…</p>
+  }
+  @case ('forbidden') {
+    <cp-state-message
+      title="Acceso restringido"
+      text="No tienes permiso para consultar estos reclamos."
+      tone="error"
+      icon="lock"
+    />
+  }
+  @case ('error') {
+    <cp-state-message
+      title="No pudimos cargar los reclamos"
+      text="Vuelve a intentar la consulta."
+      tone="error"
+      icon="alert"
+      actionLabel="Reintentar"
+      (action)="retryList()"
+    />
+  }
+  @case ('invalid-pagination') {
+    <cp-state-message
+      title="Página no disponible"
+      text="Vuelve a la primera página para continuar con los mismos filtros."
+      tone="error"
+      icon="alert"
+      actionLabel="Ir a la primera página"
+      (action)="resetPage()"
+    />
+  }
+  @case ('ready') {
+    @if (view.page.nodes.length === 0) {
+      @if (query().after || query().before) {
+        <cp-state-message
+          title="No hay reclamos en esta página"
+          text="Vuelve a la primera página para revisar los resultados actuales."
+          actionLabel="Ir a la primera página"
+          (action)="resetPage()"
+        />
+      } @else {
+        <cp-state-message
+          title="No hay reclamos"
+          [text]="
+            query().category || query().status
+              ? 'No encontramos reclamos con estos filtros.'
+              : 'Todavía no hay reclamos en tu comunidad.'
+          "
+        />
+      }
+    } @else {
+      <ul class="cards" role="list" aria-label="Reclamos de mi comunidad">
+        @for (complaint of view.page.nodes; track complaint.id) {
+          <li class="card">
+            <div class="chips">
+              <cp-category-chip [name]="complaint.category.name" [slug]="complaint.category.slug" />
+              <cp-status-chip [status]="complaint.status" />
+            </div>
+            <div class="summary">
+              <h2>{{ complaint.title }}</h2>
+              <p>{{ complaint.description }}</p>
+            </div>
+            <div class="meta">
+              <time [attr.datetime]="complaint.createdAt"
+                ><cp-icon name="calendar" /> {{ date(complaint.createdAt) }}</time
+              >
+              <cp-supports-chip [count]="complaint.supportsCount" />
+              <div class="author">
+                @if (complaint.anonymous) {
+                  <cp-icon name="lock" /> Publicación anónima
+                } @else if (complaint.author; as author) {
+                  <cp-icon name="users" /> {{ author.name }}
+                  @if (author.unit) {
+                    · {{ author.unit }}
+                  }
+                }
+              </div>
+              <a
+                class="detail-link"
+                [routerLink]="['/residente/reclamos', complaint.id]"
+                queryParamsHandling="preserve"
+                [attr.aria-label]="'Ver detalle: ' + complaint.title"
+                >Ver detalle <cp-icon name="chevron-right"
+              /></a>
+            </div>
+          </li>
+        }
+      </ul>
+      @let page = view.page.pageInfo;
+      @if (page.hasPreviousPage || page.hasNextPage) {
+        <nav class="pagination" aria-label="Páginas de reclamos">
+          @if (page.hasPreviousPage && page.startCursor) {
+            <a
+              class="secondary previous"
+              routerLink="/residente/reclamos"
+              [queryParams]="{ ...filterParams(), before: page.startCursor }"
+            >
+              <cp-icon name="arrow-left" /> Anterior
+            </a>
+          } @else {
+            <button class="secondary previous" type="button" disabled>
+              <cp-icon name="arrow-left" /> Anterior
+            </button>
+          }
+          @if (page.hasNextPage && page.endCursor) {
+            <a
+              class="secondary next"
+              routerLink="/residente/reclamos"
+              [queryParams]="{ ...filterParams(), after: page.endCursor }"
+            >
+              Siguiente <cp-icon name="chevron-right" />
+            </a>
+          } @else {
+            <button class="secondary next" type="button" disabled>
+              Siguiente <cp-icon name="chevron-right" />
+            </button>
+          }
+        </nav>
+      }
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { adminGuard, authenticatedGuard, guestGuard, unavailableGuard } from './core/auth/guards';
+import { adminGuard, authenticatedGuard, guestGuard, homeRedirect, residentGuard, unavailableGuard } from './core/auth/guards';
 import { ComplaintDetailPage } from './features/complaint-detail/complaint-detail-page';
 import { ManagementDetail } from './features/complaint-management/management-detail';
 import { ManagementPage } from './features/complaint-management/management-page';
@@ -10,15 +10,26 @@ import { SummaryPage } from './features/summary/summary-page';
 import { AdminShell } from './layout/admin-shell';
 
 export const routes: Routes = [
+  { path: '', pathMatch: 'full', redirectTo: homeRedirect },
   { path: 'ingresar', component: LoginPage, canActivate: [guestGuard], title: 'Ingresar · Community Pulse' },
   { path: 'sin-acceso', component: NotAvailablePage, canActivate: [authenticatedGuard], title: 'Sin acceso · Community Pulse' },
   { path: 'sin-conexion', component: ConnectionPage, canActivate: [unavailableGuard], title: 'Sin conexión · Community Pulse' },
+  {
+    path: 'residente',
+    canActivate: [residentGuard],
+    loadComponent: () => import('./layout/resident-shell').then((module) => module.ResidentShell),
+    children: [
+      { path: '', pathMatch: 'full', redirectTo: 'reclamos' },
+      { path: 'reclamos', loadComponent: () => import('./features/resident-complaints/resident-list').then((module) => module.ResidentListPage), title: 'Mi comunidad · Community Pulse' },
+      { path: 'reclamos/nuevo', loadComponent: () => import('./features/resident-complaints/resident-publish').then((module) => module.ResidentPublishPage), title: 'Publicar un reclamo · Community Pulse' },
+      { path: 'reclamos/:id', loadComponent: () => import('./features/resident-complaints/resident-detail').then((module) => module.ResidentDetailPage), title: 'Detalle del reclamo · Community Pulse' },
+    ],
+  },
   {
     path: '',
     component: AdminShell,
     canActivate: [adminGuard],
     children: [
-      { path: '', pathMatch: 'full', redirectTo: 'resumen' },
       {
         path: 'resumen',
         component: SummaryPage,

@@ -7,6 +7,9 @@ export const GRAPHQL_ERROR_CODES = [
   'VALIDATION_ERROR',
   'INVALID_VARIABLES',
   'INVALID_PAGINATION',
+  'DAILY_LIMIT_REACHED',
+  'USER_SANCTIONED',
+  'INAPPROPRIATE_LANGUAGE',
   'UNKNOWN',
 ] as const;
 
@@ -15,12 +18,19 @@ export type GraphqlErrorCode = (typeof GRAPHQL_ERROR_CODES)[number];
 /** Per-argument validation details, e.g. { note: ['too_long'] }. */
 export type ErrorDetails = Readonly<Record<string, readonly string[]>>;
 
+export interface GraphqlErrorMetadata {
+  readonly endsAt?: string;
+  readonly resetsAt?: string;
+  readonly limit?: number;
+}
+
 /** The server answered, and the answer was an error defined by the API contract. */
 export class GraphqlOperationError extends Error {
   constructor(
     readonly code: GraphqlErrorCode,
     message: string,
     readonly details: ErrorDetails | null = null,
+    readonly metadata: GraphqlErrorMetadata = {},
   ) {
     super(message);
     this.name = 'GraphqlOperationError';

@@ -3,7 +3,14 @@ import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import { SessionIdentity } from '../auth/session-identity';
 import { Decoder, ResponseShapeError, isObject, readArray, readObject } from './decode';
-import { ErrorDetails, GraphqlOperationError, GraphqlRequestError, toErrorCode } from './errors';
+import {
+  ErrorDetails,
+  GraphqlErrorCode,
+  GraphqlErrorMetadata,
+  GraphqlOperationError,
+  GraphqlRequestError,
+  toErrorCode,
+} from './errors';
 
 export const GRAPHQL_ENDPOINT = '/graphql';
 
@@ -104,13 +111,37 @@ function readDetails(value: unknown): ErrorDetails | null {
   return details;
 }
 
+function isTimestamp(value: unknown): value is string {
+  return typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
+
+function readMetadata(code: GraphqlErrorCode, extensions: Record<string, unknown>): GraphqlErrorMetadata {
+  const details = extensions['details'];
+  if (code === 'DAILY_LIMIT_REACHED' && isObject(details)) {
+    const { limit, resetsAt } = details;
+    return {
+      ...(typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? { limit } : {}),
+      ...(isTimestamp(resetsAt) ? { resetsAt } : {}),
+    };
+  }
+
+  const sanction = code === 'USER_SANCTIONED' ? details :
+    code === 'INAPPROPRIATE_LANGUAGE' ? extensions['sanction'] : undefined;
+  const endsAt = isObject(sanction) ? sanction['endsAt'] : undefined;
+  return isTimestamp(endsAt) ? { endsAt } : {};
+}
+
 function readErrorItem(value: unknown, path: string): GraphqlOperationError {
   const item = readObject(value, path);
   const message = typeof item['message'] === 'string' ? item['message'] : 'GraphQL error';
   const extensions = item['extensions'];
-  const code = isObject(extensions) ? toErrorCode(extensions['code']) : 'UNKNOWN';
-  const details = isObject(extensions) ? readDetails(extensions['details']) : null;
-  return new GraphqlOperationError(code, message, details);
+  if (!isObject(extensions)) {
+    return new GraphqlOperationError('UNKNOWN', message);
+  }
+  const code = toErrorCode(extensions['code']);
+  return new GraphqlOperationError(code, message, readDetails(extensions['details']), readMetadata(code, extensions));
 }
 
 /** Returns `data` or throws the first GraphQL error of the response. */

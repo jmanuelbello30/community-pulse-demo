@@ -1,0 +1,142 @@
+@let view = state();
+@switch (view.kind) {
+  @case ('loading') {
+    <p class="loading" role="status">Cargando reclamo…</p>
+  }
+  @case ('missing') {
+    <div #unavailable tabindex="-1">
+      <cp-state-message title="Reclamo no disponible" text="No se pudo encontrar este reclamo." />
+    </div>
+  }
+  @case ('forbidden') {
+    <div #unavailable tabindex="-1">
+      <cp-state-message
+        tone="error"
+        icon="lock"
+        title="Acceso restringido"
+        text="No tienes permiso para consultar este reclamo."
+      />
+    </div>
+  }
+  @case ('error') {
+    <cp-state-message
+      tone="error"
+      icon="alert"
+      title="No pudimos cargar el reclamo"
+      text="Vuelve a consultar el detalle."
+      actionLabel="Reintentar"
+      (action)="retry()"
+    />
+  }
+  @case ('ready') {
+    @let complaint = view.complaint;
+    <article class="detail">
+      <header class="overview">
+        <div class="chips">
+          <cp-category-chip [name]="complaint.category.name" [slug]="complaint.category.slug" />
+          <cp-status-chip [status]="complaint.status" />
+        </div>
+        @if (page()) {
+          <h1>{{ complaint.title }}</h1>
+        } @else {
+          <h3>{{ complaint.title }}</h3>
+        }
+        <div class="byline">
+          @if (complaint.anonymous) {
+            <span><cp-icon name="lock" /> Publicación anónima</span>
+          } @else if (complaint.author; as author) {
+            <span
+              ><cp-icon name="users" /> {{ author.name }}
+              @if (author.unit) {
+                · {{ author.unit }}
+              }
+            </span>
+          }
+          <time [attr.datetime]="complaint.createdAt"
+            ><cp-icon name="calendar" /> {{ date(complaint.createdAt) }}</time
+          >
+        </div>
+      </header>
+
+      <section class="description">
+        @if (page()) {
+          <h2>Detalle del reporte</h2>
+        } @else {
+          <h4>Detalle del reporte</h4>
+        }
+        <p>{{ complaint.description }}</p>
+      </section>
+
+      <div class="support" [attr.aria-busy]="view.phase === 'sending' || view.phase === 'checking'">
+        <div class="support-summary">
+          <div class="support-icon"><cp-icon name="users" /></div>
+          <div>
+            <p class="eyebrow">Apoyo comunitario</p>
+            <p class="total tabular">
+              {{ count(complaint.supportsCount) }}
+              {{ complaint.supportsCount === 1 ? 'apoyo' : 'apoyos' }}
+            </p>
+          </div>
+        </div>
+
+        <div #feedback class="feedback" tabindex="-1" role="status">
+          @if (sanction.blocked()) {
+            <p class="restriction">
+              <cp-icon name="lock" /> Tu cuenta tiene una restricción temporal. Puedes consultar los
+              reclamos, pero no publicar ni apoyar.
+            </p>
+          }
+          @if (complaint.viewerHasSupported) {
+            <p class="supported"><cp-icon name="check-circle" /> Ya apoyaste este reclamo</p>
+          } @else if (view.phase === 'denied') {
+            <p class="notice">No tienes permiso para apoyar este reclamo.</p>
+          } @else if (view.phase === 'uncertain' || view.phase === 'checking') {
+            <p class="notice">
+              @if (view.checkFailed) {
+                No pudimos comprobar el estado.
+              }
+              No sabemos si tu apoyo quedó registrado. Comprueba su estado antes de volver a
+              enviarlo.
+            </p>
+          } @else if (view.phase === 'not-yet') {
+            <p class="notice">
+              Tu apoyo todavía no está confirmado. El envío anterior todavía podría
+              estar en curso.
+              @if (!sanction.blocked()) {
+                Si quieres, puedes volver a apoyar.
+              }
+            </p>
+          }
+        </div>
+
+        @if (view.phase === 'uncertain' || view.phase === 'checking') {
+          <button
+            type="button"
+            class="check"
+            [attr.aria-disabled]="view.phase === 'checking'"
+            (click)="check($event)"
+          >
+            <cp-icon name="refresh" />
+            {{ view.phase === 'checking' ? 'Comprobando…' : 'Comprobar estado' }}
+          </button>
+        } @else if (!complaint.viewerHasSupported && view.phase !== 'denied') {
+          <button
+            type="button"
+            class="primary"
+            [disabled]="view.phase === 'sending' || sanction.blocked()"
+            (click)="support($event)"
+          >
+            <cp-icon [name]="sanction.blocked() ? 'lock' : 'users'" />
+            {{
+              view.phase === 'sending'
+                ? 'Registrando apoyo…'
+                : sanction.blocked()
+                  ? 'Apoyos deshabilitados por restricción'
+                  : 'Apoyar'
+            }}
+          </button>
+        }
+      </div>
+    </article>
+  }
+}

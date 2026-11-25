@@ -1,17 +1,22 @@
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
-import { prop, readBoolean, readIsoDateTime, readLiteral, readObject, readString } from '../graphql/decode';
+import { nullable, prop, readBoolean, readIsoDateTime, readLiteral, readObject, readString } from '../graphql/decode';
 import { GraphqlClient, GraphqlOperation } from '../graphql/graphql-client';
 
 export const USER_ROLES = ['resident', 'admin'] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
-/** Only the fields the app reads; the API user has more (email, unit, sanction). */
+export interface ActiveSanction {
+  readonly startsAt: string;
+  readonly endsAt: string;
+}
+
 export interface SessionUser {
   readonly id: string;
   readonly name: string;
   readonly role: UserRole;
   readonly communityName: string;
+  readonly activeSanction: ActiveSanction | null;
 }
 
 export interface SignInResult {
@@ -20,7 +25,7 @@ export interface SignInResult {
   readonly user: SessionUser;
 }
 
-const USER_FIELDS = 'id name role building { name }';
+const USER_FIELDS = 'id name role building { name } activeSanction { startsAt endsAt }';
 
 const SIGN_IN: GraphqlOperation = {
   name: 'SignIn',
@@ -47,6 +52,13 @@ function decodeUser(value: unknown, path: string): SessionUser {
     name: prop(user, 'name', path, readString),
     role: readLiteral(user['role'], `${path}.role`, USER_ROLES),
     communityName: prop(building, 'name', `${path}.building`, readString),
+    activeSanction: prop(user, 'activeSanction', path, nullable((value, path) => {
+      const sanction = readObject(value, path);
+      return {
+        startsAt: prop(sanction, 'startsAt', path, readIsoDateTime),
+        endsAt: prop(sanction, 'endsAt', path, readIsoDateTime),
+      };
+    })),
   };
 }
 

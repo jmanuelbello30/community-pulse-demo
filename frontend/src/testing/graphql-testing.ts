@@ -40,7 +40,7 @@ export function replyNetworkFailure(request: TestRequest): void {
 }
 
 export function userData(role: 'admin' | 'resident' = 'admin', name = 'Marcos Vidal'): Record<string, unknown> {
-  return { id: '1', name, role, building: { name: 'Torres del Sol' } };
+  return { id: '1', name, role, building: { name: 'Torres del Sol' }, activeSanction: null };
 }
 
 export function signInData(token: string, role: 'admin' | 'resident' = 'admin'): Record<string, unknown> {

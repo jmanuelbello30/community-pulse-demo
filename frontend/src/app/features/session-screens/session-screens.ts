@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { SessionService } from '../../core/auth/session.service';
 import { LogoMarkComponent } from '../../shared/ui/brand';
 import { IconComponent } from '../../shared/ui/icon';
@@ -16,35 +16,24 @@ const SCREEN_STYLES = `
   .action:disabled { opacity: 0.8; cursor: wait; }
 `;
 
-/** Shown to authenticated residents: this delivery only includes the admin panel. */
+/** Shown when a valid session tries to open another role's area. */
 @Component({
   selector: 'cp-not-available-page',
-  imports: [IconComponent, LogoMarkComponent],
+  imports: [RouterLink, LogoMarkComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <main>
       <section class="card" aria-labelledby="title">
         <span class="mark"><cp-logo-mark /></span>
-        <h1 id="title">Esta versión solo incluye el panel administrativo</h1>
-        <p>
-          Tu cuenta es válida, pero la aplicación para residentes todavía no está disponible aquí. Cierra sesión para
-          ingresar con otra cuenta.
-        </p>
-        <button type="button" class="action" (click)="logout()">
-          <cp-icon name="log-out" /> Cerrar sesión
-        </button>
+        <h1 id="title">No tienes acceso a esta sección</h1>
+        <p>Vuelve al inicio para acceder al espacio de tu cuenta.</p>
+        <a routerLink="/" class="action">Volver al inicio</a>
       </section>
     </main>
   `,
   styles: SCREEN_STYLES,
 })
-export class NotAvailablePage {
-  private readonly session = inject(SessionService);
-
-  protected logout(): void {
-    this.session.logout();
-  }
-}
+export class NotAvailablePage {}
 
 /** The stored session could not be verified because the server was unreachable. */
 @Component({

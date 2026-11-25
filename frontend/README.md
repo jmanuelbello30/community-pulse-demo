@@ -36,8 +36,16 @@ En desarrollo el navegador habla solo con `localhost:4200`; el proxy reenvía `/
 - El token vive en `sessionStorage` (por pestaña); la contraseña nunca se guarda. Al abrir, se restaura con `me`.
 - Solo un logout explícito o `UNAUTHENTICATED` terminan la sesión; un error de red conserva el token y ofrece reintentar.
 - Cada sesión tiene una época: las respuestas de una sesión anterior se descartan y no pueden cerrar ni restaurar otra.
-- Los guards solo organizan la navegación; Rails sigue autorizando. Un residente autenticado ve una pantalla que indica que esta entrega solo incluye el panel administrativo.
+- Los guards solo organizan la navegación; Rails sigue autorizando. Al iniciar o restaurar la sesión, `/` dirige a `/resumen` para administración o a `/residente/reclamos` para residentes. Las URLs directas también comprueban el rol.
 - Si `signOut` falla, los datos locales se borran igualmente y el login avisa que no se pudo confirmar el cierre en el servidor.
+
+## Reclamos del residente (`/residente/reclamos`)
+
+- Listado visible de la comunidad, con filtros de categoría y estado y paginación por cursor. El detalle conserva el enlace de vuelta con filtros y página. El total se muestra como «28 apoyos»; el autor solo se muestra si la API lo devuelve y la publicación no es anónima.
+- Para apoyar, el detalle y el diálogo de revisión usan `viewerHasSupported` y `supportsCount` del servidor. Si la respuesta de la mutación es incierta, «Comprobar estado» vuelve a solicitar el detalle sin reenviar el apoyo. Un resultado negativo solo indica que el apoyo todavía no estaba confirmado al consultar.
+- En `/residente/reclamos/nuevo`, el residente elige la categoría final y si publica en anónimo. Puede revisar similares o publicar de todos modos. El borrador se conserva al cerrar el diálogo y ante errores; no se vuelve a publicar automáticamente ante una respuesta incierta.
+- Las sanciones permiten leer y bloquean publicar y apoyar. El aviso usa el fin informado por el servidor; para levantar el bloqueo se vuelve a consultar `me`. Los errores de validación, lenguaje y cupo se distinguen por código y campos estructurados, no por el mensaje del servidor.
+- Adaptaciones de Stitch: solo hay navegación Anterior/Siguiente, sin totales de páginas; las tarjetas no apoyan directamente. Se omiten folios, marcas de verificación, umbrales de asamblea y cuotas restantes de demostración que no entrega el contrato.
 
 ## Resumen y período
 

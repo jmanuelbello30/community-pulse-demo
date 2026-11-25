@@ -1,0 +1,266 @@
+<div class="page">
+  <a
+    class="back"
+    [routerLink]="publication() === 'sending' ? null : listUrl"
+    queryParamsHandling="preserve"
+    [attr.aria-disabled]="publication() === 'sending' ? 'true' : null"
+  >
+    <cp-icon name="arrow-left" /> Volver a los reclamos
+  </a>
+
+  <header class="intro">
+    <div>
+      <h1>Publicar un reclamo</h1>
+      <p>Describe el problema y revisa si otro vecino ya lo reportó.</p>
+    </div>
+    <p class="limit"><cp-icon name="clock" /> Puedes publicar hasta 3 reclamos al día.</p>
+  </header>
+
+  @if (publicationError(); as error) {
+    <div id="publish-error" class="notice" role="alert">
+      <cp-icon name="alert" />
+      <div>
+        <p>{{ error }}</p>
+        @if (publication() === 'uncertain') {
+          <a [routerLink]="listUrl">Volver a la lista de reclamos</a>
+        }
+      </div>
+    </div>
+  }
+  @if (blocked()) {
+    <p id="publish-sanction" class="notice" role="status">
+      <cp-icon name="lock" /> La sanción temporal de tu cuenta bloquea la publicación y el apoyo.
+      Aún puedes consultar los reclamos.
+    </p>
+  }
+  @if (publishedId(); as id) {
+    <p class="limit" role="status">
+      Tu reclamo se publicó. <a [routerLink]="[listUrl, id]">Ver reclamo</a>
+    </p>
+  }
+
+  <form #publishForm [formGroup]="form" (ngSubmit)="submit(publishForm)">
+    <fieldset
+      class="draft"
+      [disabled]="publication() === 'sending' || publication() === 'published'"
+    >
+      <legend class="visually-hidden">Datos del reclamo</legend>
+      <div class="field">
+        <label for="publish-title">Título del reclamo <span aria-hidden="true">*</span></label>
+        <input
+          id="publish-title"
+          name="title"
+          formControlName="title"
+          type="text"
+          required
+          placeholder="Ej.: Filtración de agua en el pasillo"
+          [attr.aria-invalid]="fieldErrors('title').length ? 'true' : null"
+          aria-describedby="publish-title-hint publish-title-errors"
+        />
+        <p class="hint" id="publish-title-hint">Hasta {{ titleMax }} caracteres.</p>
+        <div id="publish-title-errors" class="field-errors" aria-live="polite">
+          @for (error of fieldErrors('title'); track $index) {
+            <p>{{ error }}</p>
+          }
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="publish-category">Categoría <span aria-hidden="true">*</span></label>
+        <select
+          #categorySelect
+          id="publish-category"
+          name="categoryId"
+          formControlName="categoryId"
+          required
+          [attr.aria-invalid]="fieldErrors('categoryId').length ? 'true' : null"
+          aria-describedby="publish-catalog-status publish-category-errors"
+        >
+          <option value="" disabled>Selecciona una categoría</option>
+          @for (category of categories(); track category.id) {
+            <option [value]="category.id">{{ category.name }}</option>
+          }
+        </select>
+        <div id="publish-catalog-status" class="hint" aria-live="polite">
+          @switch (catalogState()) {
+            @case ('loading') {
+              <p>Cargando categorías…</p>
+            }
+            @case ('error') {
+              <p>No pudimos cargar las categorías.</p>
+              <button class="secondary" type="button" (click)="loadCategories()">
+                Reintentar categorías
+              </button>
+            }
+            @case ('ready') {
+              @if (categories().length === 0) {
+                <p>No hay categorías disponibles para publicar.</p>
+              }
+            }
+          }
+        </div>
+        <div id="publish-category-errors" class="field-errors" aria-live="polite">
+          @for (error of fieldErrors('categoryId'); track $index) {
+            <p>{{ error }}</p>
+          }
+        </div>
+        <div class="suggestion-region" aria-live="polite">
+          @if (actionableSuggestion(); as category) {
+            <div class="suggestion">
+              <cp-icon name="bulb" />
+              <div>
+                <strong>Categoría sugerida</strong>
+                <p>{{ category.name }}</p>
+              </div>
+              <button type="button" class="secondary" (click)="useSuggestion(categorySelect)">
+                Usar sugerencia
+              </button>
+            </div>
+          }
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="publish-description">Descripción <span aria-hidden="true">*</span></label>
+        <textarea
+          id="publish-description"
+          name="description"
+          formControlName="description"
+          rows="5"
+          required
+          placeholder="Indica qué ocurre, desde cuándo y en qué sector."
+          [attr.aria-invalid]="fieldErrors('description').length ? 'true' : null"
+          aria-describedby="publish-description-hint publish-description-errors"
+        ></textarea>
+        <p class="hint" id="publish-description-hint">Hasta {{ descriptionMax }} caracteres.</p>
+        <div id="publish-description-errors" class="field-errors" aria-live="polite">
+          @for (error of fieldErrors('description'); track $index) {
+            <p>{{ error }}</p>
+          }
+        </div>
+      </div>
+
+      <label class="privacy">
+        <cp-icon name="eye-off" />
+        <span
+          ><strong>Publicar de forma anónima</strong>
+          <span class="hint">Tu nombre y tu departamento no se mostrarán en el reclamo.</span>
+        </span>
+        <input type="checkbox" formControlName="anonymous" />
+      </label>
+    </fieldset>
+
+    <aside class="similar" aria-labelledby="similar-heading">
+      <div class="similar-intro">
+        <cp-icon name="users" />
+        <div>
+          <h2 id="similar-heading">
+            {{ matches().length ? 'Encontramos problemas parecidos' : 'Problemas parecidos' }}
+          </h2>
+          <p>
+            Si es el mismo problema, puedes apoyar el reclamo existente. Si es distinto, puedes
+            publicar el tuyo.
+          </p>
+        </div>
+      </div>
+      @for (match of matches(); track match.id) {
+        <article class="match">
+          <div class="match-chips">
+            <cp-category-chip [slug]="match.category.slug" [name]="match.category.name" />
+            <cp-status-chip [status]="match.status" />
+          </div>
+          <h3>{{ match.title }}</h3>
+          <p class="excerpt">{{ match.description }}</p>
+          <div class="match-actions">
+            <cp-supports-chip [count]="match.supportsCount" />
+            <button
+              #reviewButton
+              type="button"
+              class="secondary"
+              [disabled]="publication() === 'sending'"
+              [attr.aria-label]="'Revisar para apoyar: ' + match.title"
+              (click)="openReview(match.id, reviewButton)"
+            >
+              Revisar para apoyar
+            </button>
+          </div>
+        </article>
+      }
+      <div class="similar-status" aria-live="polite">
+        @switch (matchState()) {
+          @case ('idle') {
+            <p>Escribe un título o una descripción para buscar coincidencias.</p>
+          }
+          @case ('loading') {
+            <p>Buscando reclamos parecidos…</p>
+          }
+          @case ('error') {
+            <p>
+              No pudimos cargar {{ matches().length ? 'más coincidencias' : 'las coincidencias' }}.
+            </p>
+            <button class="secondary" type="button" (click)="retrySimilar()">
+              Reintentar coincidencias
+            </button>
+          }
+          @case ('ready') {
+            @if (!matches().length) {
+              <p>No encontramos reclamos parecidos.</p>
+            } @else if (nextCursor() !== null) {
+              <button class="secondary more" type="button" (click)="loadMore()">
+                Ver más coincidencias
+              </button>
+            } @else {
+              <p>No hay más coincidencias.</p>
+            }
+          }
+        }
+      </div>
+    </aside>
+
+    <div class="actions">
+      <button
+        class="primary"
+        type="submit"
+        [disabled]="publication() !== 'idle' || blocked() || !categories().length"
+        [attr.aria-describedby]="
+          blocked() ? 'publish-sanction' : publication() === 'uncertain' ? 'publish-error' : null
+        "
+      >
+        {{ publication() === 'sending' ? 'Publicando…' : 'Publicar reclamo' }}
+      </button>
+      <a
+        class="secondary"
+        [routerLink]="publication() === 'sending' ? null : listUrl"
+        queryParamsHandling="preserve"
+        [attr.aria-disabled]="publication() === 'sending' ? 'true' : null"
+        >Cancelar</a
+      >
+    </div>
+  </form>
+</div>
+
+@if (reviewId(); as id) {
+  <cp-modal
+    #reviewModal
+    heading="Revisar para apoyar"
+    describedBy="publish-review-hint"
+    [busy]="reviewBusy()"
+    (dismissed)="closeReview()"
+  >
+    <p class="hint" id="publish-review-hint">
+      Tu borrador se conserva mientras revisas este reclamo.
+    </p>
+    <div class="review-actions">
+      <button
+        class="secondary"
+        type="button"
+        data-autofocus
+        [attr.aria-disabled]="reviewBusy() ? 'true' : null"
+        (click)="closeReview()"
+      >
+        Volver al formulario
+      </button>
+    </div>
+    <cp-resident-complaint-detail [id]="id" (busyChange)="reviewBusy.set($event)" />
+  </cp-modal>
+}

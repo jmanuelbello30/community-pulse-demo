@@ -65,6 +65,50 @@ describe('GraphqlClient', () => {
     expect(result.errors[0]).toMatchObject({ code: 'NOT_FOUND' });
   });
 
+  it('decodes a daily limit and its reset timestamp as metadata', () => {
+    const result = run();
+    const resetsAt = '2026-11-26T00:00:00-03:00';
+    expectOperation(http, 'Probe').flush({
+      data: null,
+      errors: [{ extensions: { code: 'DAILY_LIMIT_REACHED', details: { limit: 3, resetsAt } } }],
+    });
+    expect(result.errors[0]).toBeInstanceOf(GraphqlOperationError);
+    expect(result.errors[0]).toMatchObject({ code: 'DAILY_LIMIT_REACHED', metadata: { limit: 3, resetsAt } });
+  });
+
+  it('reads the active sanction end from details, not from sanction', () => {
+    const result = run();
+    const endsAt = '2026-12-02T14:30:00-03:00';
+    expectOperation(http, 'Probe').flush({
+      errors: [{ extensions: { code: 'USER_SANCTIONED', details: { endsAt }, sanction: { endsAt: '2026-12-03T14:30:00Z' } } }],
+    });
+    expect(result.errors[0]).toMatchObject({ code: 'USER_SANCTIONED', metadata: { endsAt } });
+  });
+
+  it('preserves moderation field errors and normalizes a newly issued sanction end', () => {
+    const result = run();
+    const details = { title: ['inappropriate_language'], description: ['inappropriate_language'] };
+    const endsAt = '2026-12-02T14:30:00-03:00';
+    expectOperation(http, 'Probe').flush({
+      errors: [{ extensions: { code: 'INAPPROPRIATE_LANGUAGE', details, sanction: { endsAt } } }],
+    });
+    expect(result.errors[0]).toMatchObject({ code: 'INAPPROPRIATE_LANGUAGE', details, metadata: { endsAt } });
+  });
+
+  it.each([
+    { code: 'DAILY_LIMIT_REACHED', details: { limit: 2.5, resetsAt: '2026-11-26' } },
+    { code: 'USER_SANCTIONED', details: { endsAt: true } },
+    { code: 'INAPPROPRIATE_LANGUAGE', details: { title: ['inappropriate_language'] } },
+    { code: 'INAPPROPRIATE_LANGUAGE', sanction: { endsAt: '2026-99-99T14:30:00Z' } },
+    { code: 'VALIDATION_ERROR', sanction: { endsAt: '2026-12-02T14:30:00Z' } },
+  ])('omits absent, invalid or unrelated metadata for $code without masking the error', (extensions) => {
+    const result = run();
+    expectOperation(http, 'Probe').flush({ errors: [{ extensions }] });
+    expect(result.errors[0]).toBeInstanceOf(GraphqlOperationError);
+    expect(result.errors[0]).toMatchObject({ code: extensions.code });
+    expect(result.errors[0]).toHaveProperty('metadata', {});
+  });
+
   it('maps unknown error codes to UNKNOWN', () => {
     const result = run();
     replyError(expectOperation(http, 'Probe'), 'SOMETHING_NEW');
