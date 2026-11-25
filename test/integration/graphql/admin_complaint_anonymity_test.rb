@@ -106,6 +106,27 @@ class GraphqlAdminComplaintAnonymityTest < ActionDispatch::IntegrationTest
     assert_equal({ "name" => AdminComplaintSetup::AUTHOR_NAME }, body.dig("data", "hideComplaint", "complaint", "hiddenBy"))
   end
 
+  test "administrative list and detail report only the signed in account's support" do
+    hide(@anonymous)
+    @resident.update!(role: :admin)
+    @tokens[@resident.id] = issue_session(@resident).last
+    query = <<~GRAPHQL
+      query($id: ID!) {
+        adminComplaint(id: $id) { id viewerHasSupported author { name unit } }
+        adminComplaints(visibility: HIDDEN) { nodes { id viewerHasSupported author { name unit } } }
+      }
+    GRAPHQL
+    id = @anonymous.id.to_s
+
+    { @resident => true, @admin => false }.each do |viewer, supported|
+      body = gql(query, { id: id }, as: viewer)
+      assert_no_identity body, "administrative support status"
+      expected = { "id" => id, "viewerHasSupported" => supported, "author" => nil }
+      assert_equal expected, body.dig("data", "adminComplaint")
+      assert_equal [ expected ], body.dig("data", "adminComplaints", "nodes")
+    end
+  end
+
   test "the list masks only the anonymous complaints" do
     hide(@anonymous)
     hide(@named)

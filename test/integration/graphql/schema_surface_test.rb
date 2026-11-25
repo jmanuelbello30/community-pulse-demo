@@ -20,8 +20,9 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
     assert_equal [ "Category", "Complaint", "ComplaintAuthor" ], reachable.sort
     assert_not_includes reachable, "User"
     assert_not_includes reachable, "ComplaintSupport"
-    assert_equal [ "anonymous", "author", "category", "createdAt", "description", "id", "status", "supportsCount", "title" ],
+    assert_equal [ "anonymous", "author", "category", "createdAt", "description", "id", "status", "supportsCount", "title", "viewerHasSupported" ],
                  Types::ComplaintType.fields.keys.sort
+    assert_equal "Boolean!", Types::ComplaintType.fields.fetch("viewerHasSupported").type.to_type_signature
     assert_equal [ "name", "unit" ], Types::ComplaintAuthorType.fields.keys.sort
   end
 

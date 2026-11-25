@@ -278,6 +278,33 @@ class GraphqlSimilarComplaintsTest < ActionDispatch::IntegrationTest
     assert_equal small, large
   end
 
+  test "similar complaints batch viewer support only when selected" do
+    supported = create_published_complaint(user: @resident, category: @category, title: "Fuga de agua")
+    5.times { make("Fuga de agua") }
+    query = <<~GRAPHQL
+      query($first: Int!, $includeSupport: Boolean!) {
+        similarComplaints(text: "fuga de agua", first: $first) {
+          nodes { id viewerHasSupported @include(if: $includeSupport) }
+        }
+      }
+    GRAPHQL
+
+    [ 1, 6 ].product([ true, false ]).each do |size, include_support|
+      queries = count_queries(matching: /\bcomplaint_supports\b/i) do
+        body = graphql_post(query, variables: { first: size, includeSupport: include_support }, token: @tokens.fetch(@resident.id))
+        assert_nil body["errors"]
+        nodes = body.dig("data", "similarComplaints", "nodes")
+        assert_equal size, nodes.size
+        if include_support
+          nodes.each do |node|
+            assert_equal supported.id.to_s == node.fetch("id"), node.fetch("viewerHasSupported")
+          end
+        end
+      end
+      assert_equal(include_support ? 1 : 0, queries)
+    end
+  end
+
   test "treats quotes, operators and special characters as plain text" do
     complaint = make("Fuga de agua")
     texts = [

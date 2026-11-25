@@ -177,6 +177,33 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
     assert_equal one_complaint, many_complaints
   end
 
+  test "listing batches viewer support only when selected" do
+    supported = open_complaint
+    7.times { create_complaint(user: @resident, category: @water) }
+    query = <<~GRAPHQL
+      query($first: Int!, $includeSupport: Boolean!) {
+        complaints(first: $first) { nodes { id viewerHasSupported @include(if: $includeSupport) } }
+      }
+    GRAPHQL
+
+    [ 1, 8 ].product([ true, false ]).each do |size, include_support|
+      queries = count_queries(matching: /\bcomplaint_supports\b/i) do
+        body = graphql_post(query, variables: { first: size, includeSupport: include_support }, token: @tokens.fetch(@resident.id))
+        assert_nil body["errors"]
+        nodes = body.dig("data", "complaints", "nodes")
+        assert_equal size, nodes.size
+        nodes.each do |node|
+          if include_support
+            assert_equal supported.id.to_s == node.fetch("id"), node.fetch("viewerHasSupported")
+          else
+            assert_not node.key?("viewerHasSupported")
+          end
+        end
+      end
+      assert_equal(include_support ? 1 : 0, queries)
+    end
+  end
+
   # --- detail ------------------------------------------------------------------
 
   test "complaint requires authentication" do

@@ -33,12 +33,25 @@ class GraphqlSupportComplaintTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "a resident adds a support and the counter follows" do
+  test "support status belongs to the viewer and detail reflects a recorded support" do
+    detail = "query($id: ID!) { complaint(id: $id) { id supportsCount viewerHasSupported } }"
+    query_detail = ->(user) do
+      result = graphql_post(detail, variables: { id: @complaint.id.to_s }, token: @tokens.fetch(user.id))
+      assert_nil result["errors"]
+      result.dig("data", "complaint")
+    end
+
+    expected = { "id" => @complaint.id.to_s, "supportsCount" => 1 }
+    assert_equal expected.merge("viewerHasSupported" => true), query_detail.call(@author)
+    assert_equal expected.merge("viewerHasSupported" => false), query_detail.call(@neighbor)
+
     body = support_via_graphql(@complaint.id)
 
     assert_response :ok
     assert_nil body["errors"]
-    assert_equal 2, body.dig("data", "supportComplaint", "complaint", "supportsCount")
+    supported = expected.merge("supportsCount" => 2, "viewerHasSupported" => true)
+    assert_equal supported, body.dig("data", "supportComplaint", "complaint").slice(*supported.keys)
+    assert_equal supported, query_detail.call(@neighbor)
     assert_supports_unchanged(@complaint, 2)
     assert ComplaintSupport.exists?(complaint_id: @complaint.id, user_id: @neighbor.id)
   end
@@ -52,6 +65,7 @@ class GraphqlSupportComplaintTest < ActionDispatch::IntegrationTest
 
         assert_nil body["errors"]
         assert_equal 2, body.dig("data", "supportComplaint", "complaint", "supportsCount")
+        assert_equal true, body.dig("data", "supportComplaint", "complaint", "viewerHasSupported")
       end
     end
     assert_supports_unchanged(@complaint, 2)

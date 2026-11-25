@@ -58,9 +58,12 @@ class GraphqlCreateComplaintTest < ActionDispatch::IntegrationTest
   test "anonymous complaints keep their author in the database and hide it in the response" do
     body = create_complaint_via_graphql(anonymous: true)
 
+    assert_nil body["errors"]
     payload = body.dig("data", "createComplaint", "complaint")
     assert_equal true, payload["anonymous"]
     assert_nil payload["author"]
+    assert_equal true, payload["viewerHasSupported"]
+    assert_equal 1, payload["supportsCount"]
     assert_equal @resident.id, Complaint.find(payload["id"]).user_id
     %w[Zoilo Quintanilla PH-777 zoilo@example.com].each { |identity| assert_not_includes response.body, identity }
   end

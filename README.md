@@ -224,6 +224,7 @@ enum ComplaintStatus { NEW  IN_REVIEW  IN_PROGRESS  RESOLVED }
 type Complaint {
   id: ID!  title: String!  description: String!  status: ComplaintStatus!
   anonymous: Boolean!  supportsCount: Int!  createdAt: ISO8601DateTime!
+  viewerHasSupported: Boolean!
   category: Category!
   author: ComplaintAuthor            # null si anonymous es true
 }
@@ -251,11 +252,15 @@ Todas las operaciones exigen sesión. Las palabras clave (`keywords`) de las cat
 
 ### Anonimato
 
-El autor siempre se guarda en la base. Si `anonymous` es `true`, `author` es `null` en consultas **y** en los payloads de las mutaciones, para cualquier usuario: otro residente, el propio autor y el administrador. Si es `false`, `author` solo contiene `name` y `unit`; no hay `id`, email ni rol. Los apoyos se exponen únicamente como número (`supportsCount`): no existe ningún campo que lleve a quienes apoyaron. `anonymous` es falso por defecto y el residente puede activarlo de forma voluntaria.
+El autor siempre se guarda en la base. Si `anonymous` es `true`, `author` es `null` en consultas **y** en los payloads de las mutaciones, para cualquier usuario: otro residente, el propio autor y el administrador. Si es `false`, `author` solo contiene `name` y `unit`; no hay `id`, email ni rol. La API no expone la identidad de quienes apoyaron. `anonymous` es falso por defecto y el residente puede activarlo de forma voluntaria.
 
 ### Apoyos y contador
 
 El autor cuenta como primer apoyo y cada residente apoya una sola vez. Repetir un apoyo devuelve éxito sin duplicarlo ni incrementar el contador.
+
+`supportsCount` es el total para mostrar «28 apoyos». `viewerHasSupported` indica si existe un apoyo de la cuenta autenticada para ese reclamo y permite mostrar «Ya apoyaste este reclamo». No indica si la cuenta tiene permiso para apoyar. El autor recibe `true` tras publicar, incluso en anónimo. En las consultas administrativas el campo también se limita al apoyo de la propia cuenta. En listados o similares, pídelo solo si se puede apoyar desde la tarjeta; si no se selecciona, no se consulta la tabla de apoyos para calcularlo.
+
+Si la respuesta de `supportComplaint` es incierta, **«Comprobar estado»** debe volver a consultar el detalle en el servidor y pedir `id`, `supportsCount` y `viewerHasSupported`. No debe reenviar la mutación automáticamente. Si la solicitud anterior sigue en curso, `false` solo indica que el apoyo aún no estaba registrado al consultar; no confirma que el envío haya fallado.
 
 `supports_count` se mantiene de forma explícita, sin callbacks (los seeds escriben apoyos y contador por su cuenta y un callback los contaría dos veces). Por eso **toda escritura de apoyos de la aplicación debe pasar por `Complaint.open_for!` o `Complaint.support!`**, que cambian `complaint_supports` y `supports_count` juntos, dentro de una transacción. Crear un `ComplaintSupport` directamente deja el contador desfasado. El método interno `add_support_from!` es privado y exige estar dentro de esa transacción.
 
@@ -300,7 +305,7 @@ CATEGORY_ID=$(gql 'query { categories { id } }' | ruby -rjson -e 'puts JSON.pars
 ```bash
 CREATE='mutation($title: String!, $description: String!, $categoryId: ID!, $anonymous: Boolean) {
   createComplaint(title: $title, description: $description, categoryId: $categoryId, anonymous: $anonymous) {
-    complaint { id title status anonymous supportsCount category { name } author { name unit } }
+    complaint { id title status anonymous supportsCount viewerHasSupported category { name } author { name unit } }
   }
 }'
 RESPONSE=$(gql "$CREATE" "{\"title\":\"Luz fundida en el pasillo\",\"description\":\"El foco del piso 3 no enciende\",\"categoryId\":\"$CATEGORY_ID\"}")
@@ -323,15 +328,16 @@ LIST='query($categoryId: ID, $status: ComplaintStatus, $first: Int) {
 }'
 gql "$LIST" "{\"categoryId\":\"$CATEGORY_ID\",\"status\":\"NEW\",\"first\":3}" | pretty
 
-gql 'query($id: ID!) { complaint(id: $id) { id title description supportsCount author { name unit } } }' "{\"id\":\"$COMPLAINT_ID\"}" | pretty
+gql 'query($id: ID!) { complaint(id: $id) { id title description supportsCount viewerHasSupported author { name unit } } }' "{\"id\":\"$COMPLAINT_ID\"}" | pretty
 ```
 
 **Apoyar** como otro residente (Bruno). Repetir el apoyo devuelve éxito y el contador no cambia (queda en 2):
 
 ```bash
-SUPPORT='mutation($complaintId: ID!) { supportComplaint(complaintId: $complaintId) { complaint { id supportsCount } } }'
+SUPPORT='mutation($complaintId: ID!) { supportComplaint(complaintId: $complaintId) { complaint { id supportsCount viewerHasSupported } } }'
 gql "$SUPPORT" "{\"complaintId\":\"$COMPLAINT_ID\"}" "$PULSE_TOKEN_2" | pretty
 gql "$SUPPORT" "{\"complaintId\":\"$COMPLAINT_ID\"}" "$PULSE_TOKEN_2" | pretty
+gql 'query($id: ID!) { complaint(id: $id) { id supportsCount viewerHasSupported } }' "{\"id\":\"$COMPLAINT_ID\"}" "$PULSE_TOKEN_2" | pretty
 ```
 
 **Un ID mal formado o inexistente** produce el mismo `NOT_FOUND` (con `"12abc"` nunca se consulta el reclamo 12):
@@ -574,6 +580,7 @@ type RestoreComplaintPayload      { complaint: AdminComplaint! }
 type AdminComplaint {
   id: ID!  title: String!  description: String!  status: ComplaintStatus!  anonymous: Boolean!
   supportsCount: Int!  createdAt: ISO8601DateTime!  category: Category!
+  viewerHasSupported: Boolean!
   author: ComplaintAuthor                 # null si anonymous es true
   resolvedAt: ISO8601DateTime
   hidden: Boolean!  hiddenAt: ISO8601DateTime  hiddenReason: String

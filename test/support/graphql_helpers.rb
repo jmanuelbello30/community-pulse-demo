@@ -20,13 +20,13 @@ module GraphqlHelpers
   CREATE_COMPLAINT_MUTATION = <<~GRAPHQL.freeze
     mutation($title: String!, $description: String!, $categoryId: ID!, $anonymous: Boolean) {
       createComplaint(title: $title, description: $description, categoryId: $categoryId, anonymous: $anonymous) {
-        complaint { #{COMPLAINT_FIELDS} }
+        complaint { #{COMPLAINT_FIELDS} viewerHasSupported }
       }
     }
   GRAPHQL
   SUPPORT_COMPLAINT_MUTATION = <<~GRAPHQL.freeze
     mutation($complaintId: ID!) {
-      supportComplaint(complaintId: $complaintId) { complaint { #{COMPLAINT_FIELDS} } }
+      supportComplaint(complaintId: $complaintId) { complaint { #{COMPLAINT_FIELDS} viewerHasSupported } }
     }
   GRAPHQL
   COMPLAINT_QUERY = "query($id: ID!) { complaint(id: $id) { #{COMPLAINT_FIELDS} } }".freeze
@@ -154,11 +154,15 @@ module GraphqlHelpers
   end
 
   # Counts the SQL statements issued by the block, ignoring schema and
-  # transaction bookkeeping.
-  def count_queries
+  # transaction bookkeeping. Optionally restrict the count to matching SQL.
+  def count_queries(matching: nil)
     count = 0
     counter = lambda do |*, payload|
-      count += 1 unless payload[:name] == "SCHEMA" || payload[:sql].match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/i)
+      sql = payload[:sql]
+      next if payload[:name] == "SCHEMA" || sql.match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/i)
+      next if matching && !matching.match?(sql)
+
+      count += 1
     end
     ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { yield }
     count
