@@ -9,6 +9,7 @@ import {
   expectOperation,
   pending,
   replyData,
+  replyError,
   replyNetworkFailure,
   userData,
   variablesOf,
@@ -298,9 +299,58 @@ describe('complaint management screen', () => {
     expect(router.url).toBe('/reclamos/11?status=new');
   });
 
-  it('hides a complaint only after explicit confirmation and restores it from its detail', async () => {
+  it('shows a public and final closure warning and requires a note only for closure', async () => {
     await openList('/reclamos/11');
     await answerDetail({ id: '11' });
+    expect(element('label[for="note"]').textContent).toContain('opcional');
+    expect(root().querySelector('#closure-warning')).toBeNull();
+
+    select('status', 'RESOLVED');
+    await settle();
+    expect(element('label[for="note"]').textContent).toContain('obligatoria');
+    expect(element('#closure-warning').textContent).toContain('El cierre es definitivo');
+    expect(element('#closure-warning').textContent).toContain('visible para los residentes');
+    expect(element('#note').hasAttribute('required')).toBe(true);
+    expect(element('#note-error').textContent).toContain('nota de cierre');
+    expect(buttonLabelled('Guardar cambio de estado').disabled).toBe(true);
+
+    type('note', '  ');
+    await settle();
+    expect(buttonLabelled('Guardar cambio de estado').disabled).toBe(true);
+    select('status', 'IN_REVIEW');
+    await settle();
+    expect(root().querySelector('#closure-warning')).toBeNull();
+    expect(element('#note').hasAttribute('required')).toBe(false);
+    expect(buttonLabelled('Guardar cambio de estado').disabled).toBe(false);
+  });
+
+  it('refreshes a concurrent closure without resending and keeps moderation available', async () => {
+    await openList('/reclamos/11');
+    await answerDetail({ id: '11' });
+    select('status', 'IN_REVIEW');
+    await settle();
+    buttonLabelled('Guardar cambio de estado').click();
+    replyError(await op('UpdateComplaintStatus'), 'COMPLAINT_RESOLVED');
+    const change = changeNode('2', { toStatus: 'RESOLVED', note: 'Reparación terminada.' });
+    replyData(await op('AdminComplaintDetail'), detailData({
+      id: '11', status: 'RESOLVED', hasPendingReports: true, reports: reportPage([reportNode('30')]),
+    }, [change]));
+    await answerList([listNode('11', { status: 'RESOLVED', hasPendingReports: true })]);
+
+    expect(root().querySelector('#status')).toBeNull();
+    expect(root().querySelector('#note')).toBeNull();
+    expect(root().textContent).toContain('El reclamo ya había sido resuelto');
+    expect(root().textContent).toContain('Reparación terminada.');
+    expect(buttonLabelled('Ocultar reclamo').disabled).toBe(false);
+    expect(buttonLabelled('Descartar').disabled).toBe(false);
+    expect(pending(http, 'UpdateComplaintStatus')).toHaveLength(0);
+    expect(router.url).toBe('/reclamos/11');
+  });
+
+  it('hides a resolved complaint only after explicit confirmation without offering to reopen it', async () => {
+    await openList('/reclamos/11');
+    await answerDetail({ id: '11', status: 'RESOLVED' });
+    expect(root().querySelector('#status')).toBeNull();
     buttonLabelled('Ocultar reclamo').click();
     await settle();
     expect(root().textContent).toContain('seguirá disponible en la gestión administrativa');
@@ -310,10 +360,10 @@ describe('complaint management screen', () => {
     element('.dialog-form').dispatchEvent(new Event('submit'));
     await settle();
     replyData(await op('HideComplaint'), {
-      hideComplaint: { complaint: complaintFields({ id: '11', ...hiddenFields() }) },
+      hideComplaint: { complaint: complaintFields({ id: '11', status: 'RESOLVED', ...hiddenFields() }) },
     });
     await settle();
-    await answerList([listNode('11', { hidden: true })]);
+    await answerList([listNode('11', { status: 'RESOLVED', hidden: true })]);
     expect(root().querySelector('[role="dialog"]')).toBeNull();
     expect(root().textContent).toContain('Reclamo oculto');
     expect(root().textContent).toContain('Contenido repetido');
@@ -398,6 +448,8 @@ describe('complaint management screen', () => {
 
     it('warns that leaving does not cancel a submission in flight', async () => {
       await openWithDraft();
+      type('note', 'Reparación terminada.');
+      await settle();
       buttonLabelled('Guardar cambio de estado').click();
       await settle();
       const submission = await op('UpdateComplaintStatus');
@@ -411,6 +463,7 @@ describe('complaint management screen', () => {
       await answerList([listNode('11'), listNode('13')]);
       replyData(await op('AdminComplaintDetail'), detailData({ id: '11', status: 'RESOLVED' }, [changeNode('2')]));
       await settle();
+      expect(root().querySelector('#status')).toBeNull();
     });
   });
 

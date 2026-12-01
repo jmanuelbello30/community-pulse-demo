@@ -160,7 +160,7 @@ class GraphqlUsageEventsConcurrencyTest < ActionDispatch::IntegrationTest
   end
 
   test "concurrent status changes record no events" do
-    statuses = %w[IN_REVIEW IN_PROGRESS RESOLVED IN_REVIEW]
+    statuses = %w[IN_REVIEW IN_PROGRESS NEW IN_REVIEW]
 
     bodies = run_in_threads(statuses.size) do |index, session|
       post_as(@admin, GraphqlHelpers::UPDATE_COMPLAINT_STATUS_MUTATION, { complaintId: @target.id.to_s, status: statuses[index] }, session)

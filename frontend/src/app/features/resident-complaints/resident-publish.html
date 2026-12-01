@@ -181,7 +181,7 @@
                 match.viewerIsAuthor ? 'Tu reclamo' : match.viewerHasSupported ? 'Ya apoyaste' : 'Sin apoyar'
               }}</span>
             </div>
-            @let reviewLabel = match.viewerIsAuthor || match.viewerHasSupported ? 'Ver detalle' : 'Revisar para apoyar';
+            @let reviewLabel = match.status === 'RESOLVED' || match.viewerIsAuthor || match.viewerHasSupported ? 'Ver detalle' : 'Revisar para apoyar';
             <button
               #reviewButton
               type="button"
@@ -275,6 +275,7 @@
       (busyChange)="reviewBusy.set($event)"
       (supportStateChange)="updateReviewedSupport($event)"
       (reportStateChange)="updateReviewedReport($event)"
+      (resolutionRead)="markReviewedResolved($event)"
     />
   </cp-modal>
 }

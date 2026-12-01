@@ -40,6 +40,7 @@ export interface ResidentCard {
 
 export interface ResidentDetail extends ResidentCard {
   readonly viewerHasPendingReport: boolean;
+  readonly resolution: string | null;
 }
 
 export interface ResidentPage {
@@ -96,7 +97,7 @@ const LIST: GraphqlOperation = {
 const DETAIL: GraphqlOperation = {
   name: 'ResidentComplaintDetail',
   query: `query ResidentComplaintDetail($id: ID!) {
-    complaint(id: $id) { ${CARD_FIELDS} viewerHasPendingReport }
+    complaint(id: $id) { ${CARD_FIELDS} viewerHasPendingReport resolution }
   }`,
 };
 
@@ -169,9 +170,11 @@ function decodeCard(value: unknown, path: string): ResidentCard {
 }
 
 function decodeDetail(value: unknown, path: string): ResidentDetail {
+  const detail = readObject(value, path);
   return {
     ...decodeCard(value, path),
-    viewerHasPendingReport: prop(readObject(value, path), 'viewerHasPendingReport', path, readBoolean),
+    viewerHasPendingReport: prop(detail, 'viewerHasPendingReport', path, readBoolean),
+    resolution: prop(detail, 'resolution', path, nullable(readString)),
   };
 }
 

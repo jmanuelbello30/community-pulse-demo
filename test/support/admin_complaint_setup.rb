@@ -47,7 +47,7 @@ module AdminComplaintSetup
   def complaint_state
     [
       Complaint.order(:id).pluck(:id, :status, :resolved_at, :hidden_at, :hidden_by_id, :hidden_reason, :updated_at, :supports_count),
-      StatusChange.order(:id).pluck(:id, :complaint_id, :from_status, :to_status, :changed_by_id, :note, :created_at),
+      StatusChange.order(:id).pluck(:id, :complaint_id, :from_status, :to_status, :changed_by_id, :note, :public_resolution, :created_at, :updated_at),
       ComplaintSupport.count
     ]
   end

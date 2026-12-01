@@ -125,7 +125,7 @@ describe('resident publication page', () => {
     fixture.detectChanges();
   }
 
-  function openReview(complaint: ResidentDetail = { ...MATCH, viewerHasPendingReport: false }): HTMLButtonElement {
+  function openReview(complaint: ResidentDetail = { ...MATCH, viewerHasPendingReport: false, resolution: null }): HTMLButtonElement {
     const opener = element<HTMLButtonElement>('.match button');
     opener.click();
     fixture.detectChanges();
@@ -182,7 +182,7 @@ describe('resident publication page', () => {
     expect(element('.match .support-status').textContent?.trim()).toBe('Tu reclamo');
     expect(element('.match button').textContent?.trim()).toBe('Ver detalle');
     expect(root.querySelectorAll('.match button')[1]?.textContent?.trim()).toBe('Revisar para apoyar');
-    openReview({ ...own, viewerHasPendingReport: false });
+    openReview({ ...own, viewerHasPendingReport: false, resolution: null });
     expect(element('[role="dialog"]').textContent).toContain('Detalle del reclamo');
     expect(root.querySelector('[role="dialog"] .primary')).toBeNull();
     expect(root.querySelector('[role="dialog"] .report button')).toBeNull();
@@ -190,6 +190,27 @@ describe('resident publication page', () => {
     expect(element<HTMLInputElement>('#publish-title').value).toBe('  Agua en el pasillo  ');
     expect(element<HTMLSelectElement>('#publish-category').value).toBe(NOISE.id);
     expect(element<HTMLInputElement>('input[type="checkbox"]').checked).toBe(true);
+    http.expectNone('/graphql');
+  });
+
+  it('offers Ver detalle for a resolved match and opens its read-only resolution dialog', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const resolved = { ...MATCH, status: 'RESOLVED' } satisfies ResidentCard;
+    const resolution = 'Se reemplazó la tubería del pasillo.';
+    fillDraft();
+    returnMatch([resolved, { ...MATCH, id: '25' }]);
+    expect(element('.match button').textContent?.trim()).toBe('Ver detalle');
+    expect(root.querySelectorAll('.match button')[1]?.textContent?.trim()).toBe('Revisar para apoyar');
+
+    const opener = openReview({ ...resolved, viewerHasPendingReport: false, resolution });
+    const dialog = element('[role="dialog"]');
+    expect(dialog.textContent).toContain(resolved.title);
+    expect(dialog.querySelector('.resolution h4')?.textContent).toBe('Resolución');
+    expect(dialog.querySelector('.resolution p')?.textContent).toBe(resolution);
+    expect(dialog.querySelector('.support button, .report button')).toBeNull();
+    closeReview();
+    expect(root.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
     http.expectNone('/graphql');
   });
 
@@ -241,7 +262,7 @@ describe('resident publication page', () => {
     fillDraft();
     const other = { ...MATCH, id: '25', title: 'Otra filtración', supportsCount: 2 };
     returnMatch([MATCH, other]);
-    const opener = openReview({ ...MATCH, supportsCount: 91, viewerHasSupported: true, viewerHasPendingReport: false });
+    const opener = openReview({ ...MATCH, supportsCount: 91, viewerHasSupported: true, viewerHasPendingReport: false, resolution: null });
     element('[role="dialog"] .report button').click();
     fixture.detectChanges();
     expect(root.querySelectorAll('[role="dialog"]')).toHaveLength(1);
@@ -279,7 +300,7 @@ describe('resident publication page', () => {
     fillDraft();
     const card = { ...MATCH, hasPendingReports: true, viewerHasReported: true };
     returnMatch([card]);
-    const opener = openReview({ ...card, viewerHasPendingReport: true });
+    const opener = openReview({ ...card, viewerHasPendingReport: true, resolution: null });
     const dialog = element('[role="dialog"]');
     const action = element<HTMLButtonElement>('[role="dialog"] .support .primary');
     const warning = 'Podrás apoyar este reclamo cuando se resuelva tu denuncia';
@@ -289,7 +310,7 @@ describe('resident publication page', () => {
     element('[role="dialog"] .support .check').click();
     fixture.detectChanges();
     replyData(expectOperation(http, 'ResidentComplaintDetail'), {
-      complaint: { ...card, viewerHasPendingReport: false },
+      complaint: { ...card, viewerHasPendingReport: false, resolution: null },
     });
     fixture.detectChanges();
     expect(element('[role="dialog"]')).toBe(dialog);
@@ -312,7 +333,7 @@ describe('resident publication page', () => {
     fixture.detectChanges();
     element('[role="dialog"] .check').click();
     replyData(expectOperation(http, 'ResidentComplaintDetail'), {
-      complaint: { ...MATCH, supportsCount: 8, viewerHasPendingReport: false },
+      complaint: { ...MATCH, supportsCount: 8, viewerHasPendingReport: false, resolution: null },
     });
     fixture.detectChanges();
     expect(root.textContent).not.toContain('Apoyo registrado');
@@ -333,7 +354,7 @@ describe('resident publication page', () => {
     expect(document.activeElement).toBe(opener);
     const refresh = expectOperation(http, 'ResidentComplaintDetail');
     expect(variablesOf(refresh)).toEqual({ id: MATCH.id });
-    replyData(refresh, { complaint: { ...MATCH, supportsCount: 9, viewerHasSupported: true, viewerHasPendingReport: false } });
+    replyData(refresh, { complaint: { ...MATCH, supportsCount: 9, viewerHasSupported: true, viewerHasPendingReport: false, resolution: null } });
     fixture.detectChanges();
     expect(document.activeElement).toBe(opener);
     expect(element('.match cp-supports-chip').textContent).toContain('9 apoyos');

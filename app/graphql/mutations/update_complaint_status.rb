@@ -2,11 +2,12 @@
 
 module Mutations
   class UpdateComplaintStatus < BaseMutation
-    description "Changes the status of a complaint of the administrator's community, hidden ones included. Administrators only; repeating the current status succeeds without history."
+    description "Changes the status of a complaint of the administrator's community, hidden ones included. RESOLVED is final. Repeating the current status succeeds without history."
 
     argument :complaint_id, ID, required: true
     argument :status, Types::ComplaintStatusEnum, required: true
-    argument :note, String, required: false, description: "Optional, up to #{Complaint::STATUS_NOTE_MAX_LENGTH} characters."
+    argument :note, String, required: false,
+      description: "Up to #{Complaint::STATUS_NOTE_MAX_LENGTH} characters. Required and visible to residents when transitioning to RESOLVED; otherwise optional and private."
 
     field :complaint, Types::AdminComplaintType, null: false
     field :status_change, Types::AdminStatusChangeType, null: true,
@@ -24,6 +25,8 @@ module Mutations
       raise Errors.admin_action_required
     rescue Complaint::InvalidInputError => e
       raise Errors.validation(e.details)
+    rescue Complaint::ResolvedError
+      raise Errors.complaint_resolved
     end
   end
 end

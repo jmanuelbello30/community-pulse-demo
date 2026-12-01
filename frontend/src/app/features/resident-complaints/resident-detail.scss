@@ -52,6 +52,10 @@ h3 {
   font-size: var(--text-sm);
   font-weight: 700;
 }
+.resolution p {
+  white-space: pre-wrap;
+}
+
 .description p {
   white-space: pre-wrap;
   line-height: 1.65;

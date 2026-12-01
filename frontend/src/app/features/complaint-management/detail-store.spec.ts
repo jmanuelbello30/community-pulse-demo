@@ -212,6 +212,7 @@ describe('ManagementDetailStore', () => {
       store.loadMoreHistory();
       const late = expectOperation(http, 'AdminComplaintHistory');
       store.setStatus('RESOLVED');
+      store.setNote('Reparación terminada.');
       store.saveStatus();
       replyData(expectOperation(http, 'UpdateComplaintStatus'), statusPayload({ status: 'RESOLVED' }, changeNode('11')));
       replyData(
@@ -263,11 +264,50 @@ describe('ManagementDetailStore', () => {
       expect(variablesOf(expectOperation(http, 'UpdateComplaintStatus'))['note']).toBeNull();
     });
 
-    it('allows a direct jump and a reopening from resolved', () => {
+    it('requires a nonblank note for closure and sends it trimmed', () => {
+      open();
+      store.setStatus('RESOLVED');
+      store.setNote('  \n ');
+      store.saveStatus();
+      expect(store.problems().note).toBe('blank');
+      http.expectNone('/graphql');
+
+      store.setNote('  Reparación terminada.  ');
+      store.saveStatus();
+      const mutation = expectOperation(http, 'UpdateComplaintStatus');
+      expect(variablesOf(mutation)).toEqual({ complaintId: '12', status: 'RESOLVED', note: 'Reparación terminada.' });
+      const change = changeNode('1', { toStatus: 'RESOLVED', note: 'Reparación terminada.' });
+      replyData(mutation, statusPayload({ status: 'RESOLVED' }, change));
+      expect(store.draft()).toBeNull();
+      expect(store.hasDraft()).toBe(false);
+      replyData(expectOperation(http, 'AdminComplaintDetail'), detailData({ status: 'RESOLVED' }, [change]));
+      expect(ready().history.entries[0]?.note).toBe('Reparación terminada.');
+    });
+
+    it('prevents reopening but still tracks an unsaved hiding reason', () => {
       open({ status: 'RESOLVED' });
       store.setStatus('NEW');
+      store.setNote('Reabrir');
       store.saveStatus();
-      expect(variablesOf(expectOperation(http, 'UpdateComplaintStatus'))).toMatchObject({ status: 'NEW' });
+      expect(store.draft()).toBeNull();
+      expect(pending(http, 'UpdateComplaintStatus')).toHaveLength(0);
+      store.openDialog('hide');
+      store.setReason('Motivo de moderación');
+      expect(store.hasDraft()).toBe(true);
+    });
+
+    it('refreshes the closure history when another administrator already set the same status', () => {
+      open();
+      store.setStatus('RESOLVED');
+      store.setNote('Intento de cierre');
+      store.saveStatus();
+      replyData(expectOperation(http, 'UpdateComplaintStatus'), statusPayload({ status: 'RESOLVED' }, null));
+      expect(store.draft()).toBeNull();
+      expect(store.feedback()?.text).toContain('la nota no se guardó');
+      const change = changeNode('1', { toStatus: 'RESOLVED', note: 'Cierre original' });
+      replyData(expectOperation(http, 'AdminComplaintDetail'), detailData({ status: 'RESOLVED' }, [change]));
+      expect(ready().history.entries[0]?.note).toBe('Cierre original');
+      expect(sync).toEqual(['12']);
     });
 
     it('does nothing when the status was not changed', () => {
@@ -298,7 +338,7 @@ describe('ManagementDetailStore', () => {
 
     it('accepts 500 emoji and rejects 501 characters before sending', () => {
       open();
-      store.setStatus('IN_REVIEW');
+      store.setStatus('RESOLVED');
       store.setNote('a'.repeat(501));
       store.saveStatus();
       expect(pending(http, 'UpdateComplaintStatus')).toHaveLength(0);
@@ -503,7 +543,7 @@ describe('ManagementDetailStore', () => {
       const mutation = vi.spyOn(TestBed.inject(ManagementApi), 'resolveReport').mockReturnValueOnce(throwError(() => conflict));
       expect(store.openReportConfirmation('30', 'UPHOLD_AND_HIDE')).toBe(true);
       store.resolveReport();
-      expect(store.uncertain()?.alreadyResolved).toBe(true);
+      expect(store.uncertain()?.conflict).toBe('report-resolved');
       expect(store.blocked()).toBe(true);
       replyData(expectOperation(http, 'AdminComplaintDetail'), detailData({
         hasPendingReports: true,
@@ -529,6 +569,30 @@ describe('ManagementDetailStore', () => {
   });
 
   describe('failures of a mutation', () => {
+    it('retries only the detail read after a concurrent closure and refreshes the list', () => {
+      open();
+      store.setStatus('IN_PROGRESS');
+      store.setNote('Cambio pendiente');
+      store.saveStatus();
+      replyError(expectOperation(http, 'UpdateComplaintStatus'), 'COMPLAINT_RESOLVED');
+      expect(store.draft()).toBeNull();
+      expect(store.uncertain()?.conflict).toBe('complaint-resolved');
+      replyNetworkFailure(expectOperation(http, 'AdminComplaintDetail'));
+      expect(store.uncertain()?.checkFailed).toBe(true);
+      expect(store.blocked()).toBe(true);
+
+      store.checkCurrentState();
+      const change = changeNode('1', { toStatus: 'RESOLVED', note: 'Cierre registrado' });
+      replyData(expectOperation(http, 'AdminComplaintDetail'), detailData({ status: 'RESOLVED' }, [change]));
+      expect(ready().complaint.status).toBe('RESOLVED');
+      expect(ready().history.entries[0]?.note).toBe('Cierre registrado');
+      expect(store.feedback()?.text).toContain('No se aplicó el cambio');
+      expect(store.blocked()).toBe(false);
+      expect(sync).toEqual(['12']);
+      store.saveStatus();
+      expect(pending(http, 'UpdateComplaintStatus')).toHaveLength(0);
+    });
+
     it('after a network failure the result is uncertain: no retry, no new submissions', () => {
       open();
       store.setStatus('IN_REVIEW');
@@ -681,6 +745,7 @@ describe('ManagementDetailStore', () => {
       replyData(expectOperation(http, 'AdminComplaintDetail'), detailData({ id: '2' }));
       expect(store.submitting()).toBe(false);
       store.setStatus('RESOLVED');
+      store.setNote('Reparación terminada.');
       store.saveStatus();
       expect(variablesOf(expectOperation(http, 'UpdateComplaintStatus'))).toMatchObject({ complaintId: '2' });
     });

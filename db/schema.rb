@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_26_060000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_043000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -113,8 +113,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_26_060000) do
     t.text "note"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "public_resolution", default: false, null: false
     t.index ["changed_by_id"], name: "index_status_changes_on_changed_by_id"
     t.index ["complaint_id"], name: "index_status_changes_on_complaint_id"
+    t.check_constraint "NOT public_resolution OR to_status = 3 AND note IS NOT NULL AND note ~ '[^[:space:]]'::text", name: "status_changes_public_resolution_check"
     t.check_constraint "from_status = ANY (ARRAY[0, 1, 2, 3])", name: "status_changes_from_status_check"
     t.check_constraint "to_status = ANY (ARRAY[0, 1, 2, 3])", name: "status_changes_to_status_check"
   end

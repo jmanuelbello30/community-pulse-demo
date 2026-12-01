@@ -52,8 +52,8 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     [ user, GraphqlHelpers::HIDE_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s, reason: reason } ]
   end
 
-  def status_request(user, status)
-    [ user, GraphqlHelpers::UPDATE_COMPLAINT_STATUS_MUTATION, { complaintId: @complaint.id.to_s, status: status } ]
+  def status_request(user, status, note: nil)
+    [ user, GraphqlHelpers::UPDATE_COMPLAINT_STATUS_MUTATION, { complaintId: @complaint.id.to_s, status: status, note: note }.compact ]
   end
 
   # Runs the requests on at most @workers threads that start together and
@@ -161,6 +161,28 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     assert_empty committed_supporter_ids
     assert_equal [ @supporter.id ], committed { @complaint.complaint_flags.pending.pluck(:reporter_id) }
     assert_equal 0, committed { UsageEvent.where(user_id: @supporter.id, event_type: UsageEvent::COMPLAINT_SUPPORTED).count }
+  end
+
+  %i[support report].each do |interaction|
+    test "a resolution that commits first rejects the waiting #{interaction}" do
+      request = if interaction == :support
+        support_request(@supporter)
+      else
+        [ @supporter, GraphqlHelpers::REPORT_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s, reason: "MISUSE" } ]
+      end
+
+      hold_lock(-> { Complaint.change_status!(complaint_id: @complaint.id, to: "resolved", by: @admin, note: "Fixed under lock") }) do |commit|
+        body = request_waiting_on_lock(*request, commit: commit)
+        assert_nil body["data"]
+        assert_equal [ "COMPLAINT_RESOLVED" ], error_codes(body)
+      end
+
+      assert_predicate committed_complaint, :status_resolved?
+      assert_equal 0, committed_complaint.supports_count
+      assert_empty committed_supporter_ids
+      assert_equal 0, committed { @complaint.complaint_flags.count }
+      assert_equal 0, committed { UsageEvent.where(user_id: @supporter.id, event_type: UsageEvent::COMPLAINT_SUPPORTED).count }
+    end
   end
 
   test "a support that commits first is kept when the waiting report is filed" do
@@ -303,20 +325,36 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     committed { Complaint.where(id: @complaint.id).update_all(hidden_at: nil, hidden_by_id: nil, hidden_reason: nil) }
   end
 
-  test "concurrent status changes leave a consistent history" do
+  test "concurrent status changes leave a consistent history ending in one public resolution" do
     statuses = %w[IN_REVIEW IN_PROGRESS RESOLVED NEW IN_REVIEW RESOLVED IN_PROGRESS NEW]
-    requests = statuses.each_with_index.map { |status, index| status_request([ @admin, @admin_two ][index % 2], status) }
+    requests = statuses.each_with_index.map do |status, index|
+      status_request([ @admin, @admin_two ][index % 2], status, note: ("Fix #{index}" if status == "RESOLVED"))
+    end
 
     responses = run_concurrently(requests)
 
     responses.each { |response| assert_kind_of Hash, response, response.inspect }
-    responses.each { |response| assert_nil response["errors"], response["errors"].inspect }
-    changes = committed { StatusChange.where(complaint_id: @complaint.id).order(:id).pluck(:from_status, :to_status) }
+    resolutions = []
+    statuses.zip(responses).each do |status, response|
+      if response["errors"]
+        assert_not_equal "RESOLVED", status
+        assert_nil response["data"]
+        assert_equal [ "COMPLAINT_RESOLVED" ], error_codes(response)
+      else
+        result = response.dig("data", "updateComplaintStatus")
+        assert_equal status, result.dig("complaint", "status")
+        resolutions << result["statusChange"] if status == "RESOLVED" && result["statusChange"]
+      end
+    end
+    changes = committed { @complaint.status_changes.order(:id).to_a }
     complaint = committed_complaint
-    assert_not_empty changes
-    assert_equal "new", changes.first.first
-    changes.each_cons(2) { |previous, current| assert_equal previous.last, current.first, "the history chain is broken: #{changes.inspect}" }
-    assert_equal changes.last.last, complaint.status
-    assert_equal complaint.status == "resolved", complaint.resolved_at.present?
+    assert_equal "new", changes.first.from_status
+    changes.each_cons(2) { |previous, current| assert_equal previous.to_status, current.from_status }
+    assert_predicate complaint, :status_resolved?
+    resolution = changes.select(&:public_resolution?).sole
+    assert_equal changes.last, resolution
+    assert_equal "resolved", resolution.to_status
+    assert_equal resolution.created_at, complaint.resolved_at
+    assert_equal resolution.note, resolutions.sole.fetch("note")
   end
 end

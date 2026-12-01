@@ -2,7 +2,7 @@
 
 module Mutations
   class ReportComplaint < BaseMutation
-    description "Reports another resident's visible complaint in the same community. One report per resident, even after review."
+    description "Reports another resident's visible complaint in the same community. One report per resident, even after review. Resolved complaints accept no new reports."
 
     resident_only
 
@@ -19,6 +19,8 @@ module Mutations
       raise Errors.forbidden
     rescue Complaint::OwnComplaintError
       raise Errors.own_complaint_report
+    rescue Complaint::ResolvedError
+      raise Errors.complaint_resolved
     end
   end
 end

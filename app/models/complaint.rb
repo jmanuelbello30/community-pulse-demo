@@ -36,6 +36,8 @@ class Complaint < ApplicationRecord
   class OwnComplaintError < StandardError; end
   class PendingOwnReportError < StandardError; end
 
+  class ResolvedError < StandardError; end
+
   # Raised by open_for! when the author already created DAILY_LIMIT complaints
   # today. +resets_at+ is the start of the next day in America/Santiago.
   class DailyLimitReachedError < StandardError
@@ -216,7 +218,11 @@ class Complaint < ApplicationRecord
         raise OwnComplaintError, "Authors cannot report their own complaints" if complaint.user_id == by.id
 
         ComplaintFlag.without_sql_logging do
-          complaint.complaint_flags.find_or_create_by!(reporter: by) { |flag| flag.reason = reason }
+          complaint.complaint_flags.find_or_create_by!(reporter: by) do |flag|
+            raise ResolvedError if complaint.status_resolved?
+
+            flag.reason = reason
+          end
         end
         complaint
       end
@@ -255,8 +261,8 @@ class Complaint < ApplicationRecord
     # The complaint row is locked like in support!, so concurrent changes are
     # serialized. Changing to the current status writes nothing. A real change
     # updates the complaint and appends its StatusChange in one transaction,
-    # with a single timestamp: resolved_at is set when entering resolved and
-    # cleared when leaving it; earlier resolutions stay in the history.
+    # with a single timestamp. Entering resolved requires a public resolution;
+    # leaving resolved is forbidden.
     # The arguments are validated after the complaint is located and before the
     # idempotent shortcut, so an invalid note fails even when nothing would change.
     # Raises ActiveRecord::RecordNotFound (missing or other community),
@@ -270,15 +276,19 @@ class Complaint < ApplicationRecord
         complaint = lock_in_community!(complaint_id, by)
         note = normalize_status_note(note)
         next StatusUpdate.new(complaint: complaint, status_change: nil) if complaint.status == status
+        raise ResolvedError if complaint.status_resolved?
+
+        resolving = status == "resolved"
+        raise InvalidInputError.new("note" => [ "blank" ]) if resolving && note.nil?
 
         now = Time.current
         from_status = complaint.status
-        complaint.update!(status: status, resolved_at: (now if status == "resolved"), updated_at: now)
+        complaint.update!(status: status, resolved_at: (now if resolving), updated_at: now)
         # The note is free text: its INSERT must not reach the SQL log.
         change = without_sql_logging do
           StatusChange.create!(
             complaint: complaint, changed_by: by, from_status: from_status, to_status: status,
-            note: note, created_at: now, updated_at: now
+            note: note, public_resolution: resolving, created_at: now, updated_at: now
           )
         end
         StatusUpdate.new(complaint: complaint, status_change: change)
@@ -378,6 +388,7 @@ class Complaint < ApplicationRecord
     def add_support_from!(complaint, user)
       raise "add_support_from! must run inside a transaction" unless lease_connection.transaction_open?
       return false if ComplaintSupport.exists?(complaint_id: complaint.id, user_id: user.id)
+      raise ResolvedError if complaint.status_resolved?
 
       pending_own_report = ComplaintFlag.without_sql_logging do
         ComplaintFlag.uncached { complaint.complaint_flags.pending.exists?(reporter_id: user.id) }

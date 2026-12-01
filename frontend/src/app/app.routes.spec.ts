@@ -68,7 +68,7 @@ describe('resident routing', () => {
         id: '11', title: 'Fuga de agua', description: 'Descripción del reclamo.', status: 'NEW',
         anonymous: true, supportsCount: 28, viewerHasSupported: false, viewerIsAuthor: false, author: null,
         hasPendingReports: false, viewerHasReported: false, viewerHasPendingReport: false,
-        category: { id: '1', name: 'Agua', slug: 'agua' }, createdAt: '2026-11-25T10:00:00-03:00',
+        category: { id: '1', name: 'Agua', slug: 'agua' }, createdAt: '2026-11-25T10:00:00-03:00', resolution: null,
       },
     });
     harness.detectChanges();

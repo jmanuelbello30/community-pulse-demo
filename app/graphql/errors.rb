@@ -51,6 +51,10 @@ module Errors
     )
   end
 
+  def self.complaint_resolved
+    GraphQL::ExecutionError.new("El reclamo ya está resuelto.", extensions: { code: "COMPLAINT_RESOLVED" })
+  end
+
   def self.report_not_found
     GraphQL::ExecutionError.new("Denuncia no encontrada.", extensions: { code: "NOT_FOUND" })
   end

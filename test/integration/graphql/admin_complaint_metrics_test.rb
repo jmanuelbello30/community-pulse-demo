@@ -83,7 +83,7 @@ class GraphqlAdminComplaintMetricsTest < ActionDispatch::IntegrationTest
   end
 
   test "a status change is reflected in the statistics and in the report" do
-    update_status(@target, "RESOLVED")
+    update_status(@target, "RESOLVED", note: "Fixed")
 
     assert_equal({ "NEW" => 1, "IN_REVIEW" => 0, "IN_PROGRESS" => 0, "RESOLVED" => 1 }, by_status(stats, "byStatus"))
     assert_equal({ "NEW" => 1, "IN_REVIEW" => 0, "IN_PROGRESS" => 0, "RESOLVED" => 1 }, by_status(report, "statusTotals"))
@@ -91,7 +91,7 @@ class GraphqlAdminComplaintMetricsTest < ActionDispatch::IntegrationTest
 
   test "changing the status of a hidden complaint does not bring it into the statistics" do
     hide(@target)
-    update_status(@target, "RESOLVED")
+    update_status(@target, "RESOLVED", note: "Fixed")
 
     assert_equal 1, stats["totalComplaints"]
     assert_equal 0, by_status(stats, "byStatus").fetch("RESOLVED")

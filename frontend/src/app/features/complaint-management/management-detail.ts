@@ -78,17 +78,12 @@ export class ManagementDetail {
     return ready !== null && !matchesFilters({ ...ready.complaint, hidden: ready.complaint.hiding !== null }, this.filters());
   });
 
-  protected readonly reopening = computed(() => {
-    const ready = this.ready();
-    const draft = this.store.draft();
-    return ready !== null && draft !== null && ready.complaint.status === 'RESOLVED' && draft.status !== 'RESOLVED';
-  });
-
   protected readonly canSave = computed(() => {
     const ready = this.ready();
     const draft = this.store.draft();
     return (
       ready !== null &&
+      ready.complaint.status !== 'RESOLVED' &&
       draft !== null &&
       draft.status !== ready.complaint.status &&
       !this.store.blocked() &&
@@ -205,7 +200,7 @@ export class ManagementDetail {
 
   protected problemText(problem: FieldProblem, field: 'note' | 'reason'): string {
     if (problem === 'blank') {
-      return 'Escribe el motivo: es obligatorio.';
+      return field === 'note' ? 'Escribe la nota de cierre: es obligatoria.' : 'Escribe el motivo: es obligatorio.';
     }
     return `${field === 'note' ? 'La nota' : 'El motivo'} no puede superar los 500 caracteres.`;
   }

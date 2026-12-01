@@ -116,6 +116,42 @@ class GraphqlComplaintReportsTest < ActionDispatch::IntegrationTest
     assert_equal 1, @complaint.reload.supports_count
   end
 
+  test "closing blocks new supports and reports but preserves existing replays and pending moderation" do
+    result(support, "supportComplaint")
+    flag = file_report
+    original_report = flag.attributes
+    other = create_user(building: @building)
+    @tokens[other.id] = issue_session(other).last
+    closed = result(update_status(@complaint, "RESOLVED", note: "Fixed"), "updateComplaintStatus").fetch("complaint")
+    assert_equal [ "RESOLVED", false, 1 ], closed.values_at("status", "hidden", "supportsCount")
+    assert_equal original_report, flag.reload.attributes
+    before = complaint_state
+
+    assert_no_difference [ "ComplaintSupport.count", "ComplaintFlag.count", "UsageEvent.count" ] do
+      assert_error "COMPLAINT_RESOLVED", gql(GraphqlHelpers::SUPPORT_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s }, as: other)
+      assert_error "COMPLAINT_RESOLVED", report(@complaint.id, as: other)
+      assert_idempotent_support(pending: true)
+      replay = result(report(@complaint.id, reason: "MISUSE"), "reportComplaint").fetch("complaint")
+      assert_equal [ "RESOLVED", true, true ], replay.values_at("status", "viewerHasReported", "viewerHasPendingReport")
+    end
+    assert_equal before, complaint_state
+    assert_equal original_report, flag.reload.attributes
+
+    reviewed = result(review(flag.id, "UPHOLD_AND_HIDE"), "resolveComplaintReport")
+    assert_equal "UPHELD", reviewed.dig("report", "status")
+    assert_equal [ "RESOLVED", true, false, 1 ], reviewed.fetch("complaint").values_at("status", "hidden", "hasPendingReports", "supportsCount")
+    assert_equal @complaint.status_changes.sole.created_at, @complaint.reload.resolved_at
+    assert_equal "Fixed", @complaint.status_changes.sole.note
+    assert_not_found support
+    assert_not_found report(@complaint.id)
+
+    result(restore(@complaint), "restoreComplaint")
+    reviewed_report = flag.reload.attributes
+    replay = result(report(@complaint.id, reason: "MISUSE"), "reportComplaint").fetch("complaint")
+    assert_equal [ "RESOLVED", true, false ], replay.values_at("status", "viewerHasReported", "viewerHasPendingReport")
+    assert_equal reviewed_report, flag.reload.attributes
+  end
+
   test "upholding hides atomically without resolving other reports or re-hiding on retry" do
     Complaint.support!(complaint_id: @complaint.id, by: @supporter)
     flag = file_report

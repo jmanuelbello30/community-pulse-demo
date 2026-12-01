@@ -79,6 +79,20 @@ class StatusChangeTest < ActiveSupport::TestCase
     assert_equal "Plumber scheduled", create_status_change(complaint: @complaint, changed_by: @admin, note: "Plumber scheduled").note
   end
 
+  test "public resolution requires a nonblank note and a transition to resolved" do
+    [ nil, " \t\n " ].each do |note|
+      change = build_status_change(to_status: :resolved, note: note, public_resolution: true)
+      assert_not change.valid?
+      assert change.errors.of_kind?(:note, :blank)
+      assert_database_error(ActiveRecord::CheckViolation) { change.save!(validate: false) }
+    end
+
+    change = build_status_change(note: "Still investigating", public_resolution: true)
+    assert_not change.valid?
+    assert change.errors.of_kind?(:to_status, :inclusion)
+    assert_database_error(ActiveRecord::CheckViolation) { change.save!(validate: false) }
+  end
+
   test "changed_by must belong to the complaint's community" do
     change = build_status_change(changed_by: @outsider)
 

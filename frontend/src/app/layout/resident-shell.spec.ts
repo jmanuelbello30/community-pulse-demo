@@ -16,7 +16,7 @@ const complaint = {
   id: '35', title: 'Filtración', description: 'Cae agua.', status: 'NEW', category,
   anonymous: true, author: null, viewerIsAuthor: true, viewerHasSupported: false,
   hasPendingReports: false, viewerHasReported: false, viewerHasPendingReport: false,
-  supportsCount: 0, createdAt: '2026-11-10T12:00:00-03:00',
+  supportsCount: 0, createdAt: '2026-11-10T12:00:00-03:00', resolution: null,
 };
 const base = '/residente/reclamos';
 

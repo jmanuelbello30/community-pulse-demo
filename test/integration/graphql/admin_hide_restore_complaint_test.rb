@@ -132,7 +132,7 @@ class GraphqlAdminHideRestoreComplaintTest < ActionDispatch::IntegrationTest
   test "the new operations never write supports_count" do
     hide(@complaint)
     restore(@complaint)
-    update_status(@complaint, "RESOLVED")
+    assert_nil update_status(@complaint, "RESOLVED", note: "Fixed")["errors"]
 
     assert_equal 1, @complaint.reload.supports_count
     assert_equal @complaint.complaint_supports.count, @complaint.supports_count

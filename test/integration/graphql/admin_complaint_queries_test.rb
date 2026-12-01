@@ -58,9 +58,9 @@ class GraphqlAdminComplaintQueriesTest < ActionDispatch::IntegrationTest
     wanted = make(age_days: 1, category: @other_category)
     hidden_wanted = make(age_days: 2, category: @other_category)
     other = make(age_days: 3)
-    update_status(wanted, "RESOLVED")
-    update_status(hidden_wanted, "RESOLVED")
-    update_status(other, "RESOLVED")
+    update_status(wanted, "RESOLVED", note: "Fixed")
+    update_status(hidden_wanted, "RESOLVED", note: "Fixed")
+    update_status(other, "RESOLVED", note: "Fixed")
     hide(hidden_wanted)
 
     assert_equal [ wanted.id, hidden_wanted.id ], listed(categoryId: @other_category.id.to_s, status: "RESOLVED")

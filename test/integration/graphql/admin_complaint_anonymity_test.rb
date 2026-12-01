@@ -58,7 +58,7 @@ class GraphqlAdminComplaintAnonymityTest < ActionDispatch::IntegrationTest
 
   test "the real identities are kept in the database" do
     hide(@anonymous, "Duplicate", as: @admin)
-    update_status(@anonymous, "RESOLVED", as: @admin_two)
+    update_status(@anonymous, "RESOLVED", note: "Fixed", as: @admin_two)
 
     @anonymous.reload
     assert_equal @resident, @anonymous.user

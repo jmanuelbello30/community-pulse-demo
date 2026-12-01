@@ -12,10 +12,12 @@ import {
 import { SessionIdentity } from '../../core/auth/session-identity';
 import { SessionService } from '../../core/auth/session.service';
 import { GraphqlOperationError } from '../../core/graphql/errors';
+import { ResidentDetail } from './resident-api';
 import { ResidentComplaintDetail, ResidentSupportSnapshot } from './resident-detail';
 import { ResidentSanction } from './resident-sanction';
 
 const PENDING_WARNING = 'Podrás apoyar este reclamo cuando se resuelva tu denuncia';
+const PUBLIC_RESOLUTION = 'Se reparó la tubería del estacionamiento.';
 
 describe('resident complaint detail', () => {
   let fixture: ComponentFixture<ResidentComplaintDetail>;
@@ -71,10 +73,14 @@ describe('resident complaint detail', () => {
   }
 
   function show(viewerHasSupported = false, supportsCount = 8, viewerIsAuthor = false,
-    hasPendingReports = false, viewerHasReported = false, viewerHasPendingReport = false): void {
+    hasPendingReports = false, viewerHasReported = false, viewerHasPendingReport = false,
+    closure: Partial<Pick<ResidentDetail, 'status' | 'resolution'>> = {}): void {
     const request = operation('ResidentComplaintDetail');
     expect(variablesOf(request)).toEqual({ id: '11' });
-    expect(request.request.body).toMatchObject({ query: expect.stringMatching(/\bviewerHasPendingReport\b/) });
+    expect(request.request.body).toMatchObject({
+      query: expect.stringMatching(/\bviewerHasPendingReport\b/),
+    });
+    expect(request.request.body).toMatchObject({ query: expect.stringMatching(/\bresolution\b/) });
     replyData(request, {
       complaint: {
         id: '11',
@@ -91,6 +97,8 @@ describe('resident complaint detail', () => {
         hasPendingReports,
         viewerHasReported,
         viewerHasPendingReport,
+        resolution: null,
+        ...closure,
       },
     });
     fixture.detectChanges();
@@ -110,9 +118,23 @@ describe('resident complaint detail', () => {
     expect(warningId && document.getElementById(warningId)?.textContent?.trim()).toBe(PENDING_WARNING);
   }
 
+  it.each([
+    { kind: 'a public explanation', resolution: PUBLIC_RESOLUTION, explanation: PUBLIC_RESOLUTION },
+    { kind: 'a legacy fallback', resolution: null, explanation: 'No se registró una explicación para esta resolución' },
+  ])('renders a read-only resolved detail with $kind', ({ resolution, explanation }) => {
+    fixture.componentRef.setInput('page', true);
+    show(false, 8, false, false, false, false, { status: 'RESOLVED', resolution });
+    expect(root().querySelector('.resolution h2')?.textContent).toBe('Resolución');
+    expect(root().querySelector('.resolution p')?.textContent).toBe(explanation);
+    expect(text()).toContain('8 apoyos');
+    expect(root().querySelector('.support button, .report button')).toBeNull();
+    http.expectNone('/graphql');
+  });
+
   it('suppresses duplicate submissions, waits for the server count, and focuses the confirmation', () => {
     const update = observeSupport();
     show();
+    expect(root().querySelector('.resolution')).toBeNull();
     const action = button();
     action.focus();
     action.click();
@@ -356,6 +378,7 @@ describe('resident complaint detail', () => {
         hasPendingReports: false,
         viewerHasReported: false,
         viewerHasPendingReport: false,
+        resolution: null,
       },
     });
     fixture.detectChanges();
@@ -427,6 +450,23 @@ describe('resident complaint detail', () => {
     return operation('ReportComplaint');
   }
 
+  it.each(['support', 'report'] as const)('refreshes a stale %s after closure without replaying it', (action) => {
+    show();
+    replyError(action === 'support' ? startSupport() : startReport(), 'COMPLAINT_RESOLVED');
+    fixture.detectChanges();
+    const notice = root().querySelector('[role="status"]');
+    expect(notice?.textContent).toContain('El reclamo ya está resuelto. No se registró la acción solicitada.');
+    expect(document.activeElement).toBe(notice);
+    expect(text()).toContain('Cargando reclamo');
+
+    show(false, 12, false, false, false, false, { status: 'RESOLVED', resolution: PUBLIC_RESOLUTION });
+    expect(text()).toContain(PUBLIC_RESOLUTION);
+    expect(text()).toContain('12 apoyos');
+    expect(text()).not.toMatch(/Apoyo registrado|Denuncia enviada|No sabemos si/);
+    expect(root().querySelector('.support button, .report button, .report form')).toBeNull();
+    http.expectNone('/graphql');
+  });
+
   it('opens a labeled inline form and restores focus to the trigger on cancel', () => {
     show();
     const action = button('.report button');
@@ -485,7 +525,7 @@ describe('resident complaint detail', () => {
     expect(update).toHaveBeenCalledExactlyOnceWith(complaint);
   });
 
-  it('uses fresh detail after an uncertain send without changing the displayed support count', () => {
+  it('uses fresh detail after an uncertain report, including the current support count', () => {
     show(false, 8, false, true);
     expect(button().disabled).toBe(false);
     expect(text()).not.toContain(PENDING_WARNING);
@@ -502,7 +542,7 @@ describe('resident complaint detail', () => {
     button('.report button').click();
     show(false, 99, false, true, true, true);
     expect(text()).toContain('Denuncia enviada');
-    expect(text()).toContain('8 apoyos');
+    expect(text()).toContain('99 apoyos');
     expectPendingBlock();
     http.expectNone('/graphql');
   });

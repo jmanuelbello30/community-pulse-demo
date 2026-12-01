@@ -120,7 +120,7 @@ describe('resident complaint list', () => {
     expect(detail).toBe(`${LIST}/11?category=2&status=new&q=agua&after=c6`);
     await harness.navigateByUrl(detail, ResidentDetailPage);
     replyData(expectOperation(http, 'ResidentComplaintDetail'), {
-      complaint: { ...card, viewerHasSupported: false, viewerHasPendingReport: false },
+      complaint: { ...card, viewerHasSupported: false, viewerHasPendingReport: false, resolution: null },
     });
     expect(href('nav a')).toBe(url);
     await open(href('nav a'));

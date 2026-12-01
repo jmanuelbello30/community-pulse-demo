@@ -1,4 +1,7 @@
 @let view = state();
+@if (closureConflict()) {
+  <p #closureFeedback class="notice" role="status" tabindex="-1">El reclamo ya está resuelto. No se registró la acción solicitada.</p>
+}
 @switch (view.kind) {
   @case ('loading') {
     <p class="loading" role="status">Cargando reclamo…</p>
@@ -30,6 +33,7 @@
   }
   @case ('ready') {
     @let complaint = view.complaint;
+    @let resolved = complaint.status === 'RESOLVED';
     <article class="detail">
       <header class="overview">
         <div class="chips">
@@ -70,7 +74,18 @@
         <p>{{ complaint.description }}</p>
       </section>
 
-      @let pending = complaint.viewerHasPendingReport && !complaint.viewerIsAuthor && !complaint.viewerHasSupported;
+      @if (resolved) {
+        <section class="description resolution">
+          @if (page()) {
+            <h2>Resolución</h2>
+          } @else {
+            <h4>Resolución</h4>
+          }
+          <p>{{ complaint.resolution ?? 'No se registró una explicación para esta resolución' }}</p>
+        </section>
+      }
+
+      @let pending = !resolved && complaint.viewerHasPendingReport && !complaint.viewerIsAuthor && !complaint.viewerHasSupported;
       @let uncertain = view.phase === 'uncertain' || view.phase === 'checking';
       <div class="support" [attr.aria-busy]="view.phase === 'sending' || view.phase === 'checking' || view.phase === 'checking-pending'">
         <div class="support-summary">
@@ -113,7 +128,7 @@
               No sabemos si tu apoyo quedó registrado. Comprueba su estado antes de volver a
               enviarlo.
             </p>
-          } @else if (view.phase === 'not-yet' && !pending) {
+          } @else if (view.phase === 'not-yet' && !pending && !resolved) {
             <p class="notice">
               Tu apoyo todavía no está confirmado. El envío anterior todavía podría estar en curso.
               @if (!sanction.blocked()) {
@@ -140,7 +155,7 @@
             {{ view.phase === 'checking' ? 'Comprobando…' : 'Comprobar estado' }}
           </button>
         }
-        @if (pending || (!uncertain && !complaint.viewerIsAuthor && !complaint.viewerHasSupported && view.phase !== 'denied')) {
+        @if (!resolved && (pending || (!uncertain && !complaint.viewerIsAuthor && !complaint.viewerHasSupported && view.phase !== 'denied'))) {
           @let warn = !pending && complaint.hasPendingReports && !sanction.blocked() && !busy();
           @if (warn) {
             <p class="notice" [id]="'support-report-warning-' + complaint.id">
@@ -195,7 +210,7 @@
               }
             }
           </div>
-          @if (!complaint.viewerHasReported) {
+          @if (!complaint.viewerHasReported && !resolved) {
             @if (phase === 'confirming') {
               <form
                 class="report-form"

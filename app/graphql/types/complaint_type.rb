@@ -12,6 +12,7 @@ module Types
     field :title, String, null: false
     field :description, String, null: false
     field :status, Types::ComplaintStatusEnum, null: false
+    field :resolution, String, null: true, description: "Public explanation of the final resolution, if recorded."
     field :anonymous, Boolean, null: false
     field :supports_count, Integer, null: false, description: "Number of supports from residents other than the author."
     field :viewer_is_author, Boolean, null: false,
@@ -30,6 +31,12 @@ module Types
 
     def author
       object.anonymous? ? nil : object.user
+    end
+
+    def resolution
+      return unless object.status_resolved?
+
+      dataloader.with(Sources::ComplaintResolution).load(object.id)
     end
 
     def viewer_is_author

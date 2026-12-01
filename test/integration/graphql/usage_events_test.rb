@@ -131,7 +131,7 @@ class GraphqlUsageEventsTest < ActionDispatch::IntegrationTest
   test "status changes, hiding and restoring record no events" do
     assert_no_events do
       assert_nil update_status(@target, "IN_REVIEW")["errors"]
-      assert_nil update_status(@target, "RESOLVED")["errors"]
+      assert_nil update_status(@target, "RESOLVED", note: "Fixed")["errors"]
       assert_nil update_status(@target, "RESOLVED")["errors"]
       assert_nil hide(@target)["errors"]
       assert_nil gql(GraphqlHelpers::RESTORE_COMPLAINT_MUTATION, { complaintId: @target.id.to_s })["errors"]

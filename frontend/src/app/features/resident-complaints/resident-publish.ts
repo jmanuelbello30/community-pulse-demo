@@ -108,7 +108,9 @@ export class ResidentPublishPage {
   protected readonly reviewId = signal<string | null>(null);
   protected readonly reviewHeading = computed(() => {
     const match = this.matches().find(({ id }) => id === this.reviewId());
-    return match?.viewerIsAuthor || match?.viewerHasSupported ? 'Detalle del reclamo' : 'Revisar para apoyar';
+    return match?.status === 'RESOLVED' || match?.viewerIsAuthor || match?.viewerHasSupported
+      ? 'Detalle del reclamo'
+      : 'Revisar para apoyar';
   });
   protected readonly reviewBusy = signal(false);
   private readonly reviewModal = viewChild('reviewModal', { read: ElementRef<HTMLElement> });
@@ -235,6 +237,13 @@ export class ResidentPublishPage {
       match.id === id && (match.hasPendingReports !== hasPendingReports || match.viewerHasReported !== viewerHasReported)
         ? { ...match, hasPendingReports, viewerHasReported }
         : match,
+    ));
+  }
+
+  protected markReviewedResolved(id: string): void {
+    if (this.reviewId() !== id || this.reviewLookup !== this.lookup || this.identity.epoch !== this.epoch) return;
+    this.matches.update((matches) => matches.map((match) =>
+      match.id === id && match.status !== 'RESOLVED' ? { ...match, status: 'RESOLVED' } : match,
     ));
   }
 

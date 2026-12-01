@@ -192,7 +192,7 @@ class GraphqlUsageStatsTest < ActionDispatch::IntegrationTest
   test "the resolution figures come from complaintStats, not from the usage statistics" do
     complaint = open_complaint
     open_complaint(title: "Another one")
-    update_status(complaint, "RESOLVED")
+    update_status(complaint, "RESOLVED", note: "Fixed")
 
     stats = gql(GraphqlHelpers::COMPLAINT_STATS_QUERY, {}).dig("data", "complaintStats")
 

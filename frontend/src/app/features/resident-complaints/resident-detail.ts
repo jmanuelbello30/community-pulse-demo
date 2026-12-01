@@ -77,6 +77,7 @@ export class ResidentComplaintDetail {
   readonly busyChange = output<boolean>();
   readonly supportStateChange = output<ResidentSupportSnapshot>();
   readonly reportStateChange = output<ResidentReportSnapshot>();
+  readonly resolutionRead = output<string>();
 
   private readonly api = inject(ResidentApi);
   private readonly identity = inject(SessionIdentity);
@@ -91,6 +92,8 @@ export class ResidentComplaintDetail {
   private readonly unavailable = viewChild<ElementRef<HTMLElement>>('unavailable');
   private readonly reportFeedback = viewChild<ElementRef<HTMLElement>>('reportFeedback');
   private readonly reportAction = viewChild<ElementRef<HTMLButtonElement>>('reportAction');
+  private readonly closureFeedback = viewChild<ElementRef<HTMLElement>>('closureFeedback');
+  protected readonly closureConflict = signal(false);
   private readonly reasonField = viewChild<ElementRef<HTMLSelectElement>>('reasonField');
   protected readonly reportForm = new FormGroup({
     reason: new FormControl<ComplaintFlagReason | ''>('', { nonNullable: true }),
@@ -132,6 +135,7 @@ export class ResidentComplaintDetail {
         requests,
       });
       this.result.set({ kind: 'loading' });
+      this.closureConflict.set(false);
       this.reportPhase.set('idle');
       this.reportCheckFailed.set(false);
       untracked(() => this.reportForm.reset());
@@ -154,6 +158,7 @@ export class ResidentComplaintDetail {
     const state = this.state();
     if (
       state.kind !== 'ready' ||
+      state.complaint.status === 'RESOLVED' ||
       state.complaint.viewerIsAuthor ||
       state.complaint.viewerHasSupported ||
       state.complaint.viewerHasPendingReport ||
@@ -197,6 +202,9 @@ export class ResidentComplaintDetail {
           case 'USER_SANCTIONED':
             this.result.set({ ...state, phase: 'idle' });
             break;
+          case 'COMPLAINT_RESOLVED':
+            this.refreshAfterClosure(id);
+            break;
           case 'PENDING_OWN_REPORT':
             this.result.set({
               kind: 'ready',
@@ -238,7 +246,7 @@ export class ResidentComplaintDetail {
   protected openReport(): void {
     const view = this.state();
     const phase = this.reportPhase();
-    if (view.kind !== 'ready' || view.complaint.viewerIsAuthor || view.complaint.viewerHasReported ||
+    if (view.kind !== 'ready' || view.complaint.status === 'RESOLVED' || view.complaint.viewerIsAuthor || view.complaint.viewerHasReported ||
         this.busy() || (phase !== 'idle' && phase !== 'not-yet')) return;
     this.reportForm.reset();
     this.reportPhase.set('confirming');
@@ -254,7 +262,7 @@ export class ResidentComplaintDetail {
   protected sendReport(event: Event): void {
     const view = this.state();
     const reason = this.reportForm.controls.reason.value;
-    if (view.kind !== 'ready' || view.complaint.viewerIsAuthor || view.complaint.viewerHasReported ||
+    if (view.kind !== 'ready' || view.complaint.status === 'RESOLVED' || view.complaint.viewerIsAuthor || view.complaint.viewerHasReported ||
         this.busy() || this.reportPhase() !== 'confirming' ||
         (reason !== 'INAPPROPRIATE_LANGUAGE' && reason !== 'MISUSE')) return;
     this.focusReportFeedback(event);
@@ -281,7 +289,8 @@ export class ResidentComplaintDetail {
         return;
       }
       this.focusReportFeedback(event);
-      this.applyReport(view, complaint, complaint.viewerIsAuthor);
+      this.applyReport({ ...view, complaint }, complaint);
+      if (complaint.status === 'RESOLVED') this.resolutionRead.emit(id);
     }, (error) => this.reportFailed(view, event, error, true));
   }
 
@@ -306,6 +315,8 @@ export class ResidentComplaintDetail {
       this.focusReportFeedback(event);
       if (this.document.activeElement === this.reportFeedback()?.nativeElement) this.focusUnavailable();
       this.result.set({ kind: code === 'NOT_FOUND' ? 'missing' : 'forbidden' });
+    } else if (code === 'COMPLAINT_RESOLVED') {
+      this.refreshAfterClosure(view.complaint.id);
     } else if (code === 'OWN_COMPLAINT') {
       const complaint = { ...view.complaint, viewerIsAuthor: true };
       this.result.set({ ...view, complaint });
@@ -317,6 +328,14 @@ export class ResidentComplaintDetail {
       this.reportCheckFailed.set(checking);
       this.reportPhase.set('uncertain');
     }
+  }
+
+  private refreshAfterClosure(id: string): void {
+    this.focusReportControl(this.closureFeedback);
+    this.closureConflict.set(true);
+    this.reportPhase.set('idle');
+    this.result.set({ kind: 'loading' });
+    this.read(id);
   }
 
   private read(
@@ -358,6 +377,7 @@ export class ResidentComplaintDetail {
         }
         const { hasPendingReports, viewerHasReported } = complaint;
         this.reportStateChange.emit({ id, hasPendingReports, viewerHasReported });
+        if (complaint.status === 'RESOLVED') this.resolutionRead.emit(id);
       },
       failed,
     );

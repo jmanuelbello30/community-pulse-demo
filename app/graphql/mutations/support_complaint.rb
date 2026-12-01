@@ -4,7 +4,7 @@ module Mutations
   class SupportComplaint < BaseMutation
     description "Supports another resident's visible complaint in the user's community. Own complaints return OWN_COMPLAINT. " \
                 "Residents only; repeating a support succeeds without counting twice. " \
-                "The resident's own pending report blocks new supports with PENDING_OWN_REPORT. " \
+                "A resolved complaint or the resident's own pending report blocks new supports. " \
                 "A user under a temporary sanction gets USER_SANCTIONED, repeated supports included."
 
     resident_only
@@ -26,6 +26,8 @@ module Mutations
       raise Errors.own_complaint
     rescue Complaint::PendingOwnReportError
       raise Errors.pending_own_report
+    rescue Complaint::ResolvedError
+      raise Errors.complaint_resolved
     rescue UserSanction::ActiveError => e
       raise Errors.user_sanctioned(ends_at: e.ends_at)
     end

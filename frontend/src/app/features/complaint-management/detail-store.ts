@@ -54,10 +54,12 @@ export interface Feedback {
   readonly text: string;
 }
 
-/** A submission whose outcome is unknown (network or server failure). */
+type Conflict = 'report-resolved' | 'complaint-resolved';
+
+/** A submission that needs a read before another write (unknown outcome or stale state). */
 export interface Uncertain {
   readonly action: Submission;
-  readonly alreadyResolved?: boolean;
+  readonly conflict?: Conflict;
   readonly checking: boolean;
   readonly checkFailed: boolean;
 }
@@ -165,10 +167,13 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   readonly reasonLength = computed(() => countChars(this.reasonSignal()));
 
   /** Live problems while typing plus the ones the server reported, per field. */
-  readonly problems = computed<FieldErrors>(() => ({
-    note: this.fieldErrorsSignal().note ?? noteProblem(this.draftSignal()?.note ?? ''),
-    reason: this.fieldErrorsSignal().reason,
-  }));
+  readonly problems = computed<FieldErrors>(() => {
+    const draft = this.draftSignal();
+    return {
+      note: this.fieldErrorsSignal().note ?? (draft === null ? null : noteProblem(draft.note, draft.status === 'RESOLVED')),
+      reason: this.fieldErrorsSignal().reason,
+    };
+  });
 
   constructor() {
     this.work.attach(this);
@@ -179,12 +184,11 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   hasDraft(): boolean {
     const state = this.stateSignal();
     const draft = this.draftSignal();
-    if (state.kind !== 'ready' || draft === null) {
+    if (state.kind !== 'ready') {
       return false;
     }
     return (
-      draft.status !== state.complaint.status ||
-      draft.note.trim() !== '' ||
+      (draft !== null && (draft.status !== state.complaint.status || draft.note.trim() !== '')) ||
       this.reasonSignal().trim() !== ''
     );
   }
@@ -234,7 +238,9 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
           return;
         }
         this.applyDetail(detail);
-        this.draftSignal.set({ status: detail.complaint.status, note: '' });
+        if (detail.complaint.status !== 'RESOLVED') {
+          this.draftSignal.set({ status: detail.complaint.status, note: '' });
+        }
       },
       error: (error: unknown) => {
         if (request === this.detailRequest) {
@@ -245,6 +251,9 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   }
 
   private applyDetail(detail: ManagedDetail): void {
+    if (detail.complaint.status === 'RESOLVED') {
+      this.clearStatusDraft();
+    }
     this.stateSignal.set({
       kind: 'ready',
       complaint: detail.complaint,
@@ -366,6 +375,7 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
     const draft = this.draftSignal();
     if (draft !== null) {
       this.draftSignal.set({ ...draft, status });
+      this.fieldErrorsSignal.update((errors) => ({ ...errors, note: null }));
     }
   }
 
@@ -380,6 +390,11 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   setReason(reason: string): void {
     this.reasonSignal.set(reason);
     this.fieldErrorsSignal.update((errors) => ({ ...errors, reason: null }));
+  }
+
+  private clearStatusDraft(): void {
+    this.draftSignal.set(null);
+    this.fieldErrorsSignal.update((errors) => ({ ...errors, note: null }));
   }
 
   openDialog(dialog: Exclude<Dialog, null>): void {
@@ -439,10 +454,11 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   saveStatus(): void {
     const state = this.stateSignal();
     const draft = this.draftSignal();
-    if (state.kind !== 'ready' || draft === null || this.blocked() || draft.status === state.complaint.status) {
+    if (state.kind !== 'ready' || state.complaint.status === 'RESOLVED' ||
+        draft === null || this.blocked() || draft.status === state.complaint.status) {
       return;
     }
-    const problem = noteProblem(draft.note);
+    const problem = noteProblem(draft.note, draft.status === 'RESOLVED');
     if (problem !== null) {
       this.fieldErrorsSignal.update((errors) => ({ ...errors, note: problem }));
       return;
@@ -451,7 +467,9 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
     const target = draft.status;
     this.run('status', state.complaint.id, this.api.updateStatus(state.complaint.id, target, note), (update) => {
       this.applyComplaint(update.complaint);
-      this.draftSignal.set({ status: update.complaint.status, note: '' });
+      if (update.complaint.status !== 'RESOLVED') {
+        this.draftSignal.set({ status: update.complaint.status, note: '' });
+      }
       if (update.change === null) {
         this.feedbackSignal.set({
           tone: 'info',
@@ -462,6 +480,8 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
           tone: 'success',
           text: `Estado actualizado: ahora está «${statusLabel(update.complaint.status)}».`,
         });
+      }
+      if (update.change !== null || update.complaint.status === 'RESOLVED') {
         this.refreshHistory();
       }
     });
@@ -533,11 +553,10 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
       },
       error: (error: unknown) => {
         this.finish(id);
-        const alreadyResolved = typeof action !== 'string' && error instanceof GraphqlOperationError &&
-          error.code === 'REPORT_ALREADY_RESOLVED';
+        const conflict = resolutionConflict(action, error);
         if (id === this.currentId) {
-          this.fail(action, error, alreadyResolved);
-        } else if (alreadyResolved) {
+          this.fail(action, error, conflict);
+        } else if (conflict !== null) {
           this.sync.changed$.next(id);
         }
       },
@@ -573,13 +592,19 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   private applyComplaint(complaint: ManagedComplaint): void {
     const state = this.stateSignal();
     if (state.kind === 'ready' && state.complaint.id === complaint.id) {
+      if (complaint.status === 'RESOLVED') {
+        this.clearStatusDraft();
+      }
       this.stateSignal.set({ ...state, complaint });
     }
   }
 
-  private fail(action: Submission, error: unknown, alreadyResolved: boolean): void {
-    if (alreadyResolved) {
-      this.uncertainSignal.set({ action, alreadyResolved: true, checking: false, checkFailed: false });
+  private fail(action: Submission, error: unknown, conflict: Conflict | null): void {
+    if (conflict !== null) {
+      if (conflict === 'complaint-resolved') {
+        this.clearStatusDraft();
+      }
+      this.uncertainSignal.set({ action, conflict, checking: false, checkFailed: false });
       this.checkCurrentState();
       return;
     }
@@ -618,7 +643,7 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
     });
   }
 
-  /** Reads the complaint again, replacing it and the history, and keeps the draft. */
+  /** Reads the complaint again, replacing it and the history and keeping any still-editable draft. */
   checkCurrentState(): void {
     const id = this.currentId;
     const uncertain = this.uncertainSignal();
@@ -641,16 +666,19 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
           return;
         }
         const report = typeof action === 'string' ? undefined : detail.reports.entries.find((entry) => entry.id === action.reportId);
-        if (uncertain.alreadyResolved && report?.status === 'PENDING') {
+        if ((uncertain.conflict === 'report-resolved' && report?.status === 'PENDING') ||
+            (uncertain.conflict === 'complaint-resolved' && detail.complaint.status !== 'RESOLVED')) {
           this.uncertainSignal.set({ ...uncertain, checking: false, checkFailed: true });
           return;
         }
         this.historyGeneration++;
         this.applyDetail(detail);
         this.uncertainSignal.set(null);
-        const text = typeof action === 'string'
-          ? describeCheck(action, detail.complaint, draft)
-          : describeReportCheck(report, uncertain.alreadyResolved);
+        const text = uncertain.conflict === 'complaint-resolved'
+          ? 'El reclamo ya había sido resuelto. No se aplicó el cambio de estado ni se guardó la nota.'
+          : typeof action === 'string'
+            ? describeCheck(action, detail.complaint, draft)
+            : describeReportCheck(report, uncertain.conflict === 'report-resolved');
         this.feedbackSignal.set({ tone: 'info', text });
         this.sync.changed$.next(id);
       },
@@ -695,6 +723,18 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   }
 }
 
+function resolutionConflict(action: Submission, error: unknown): Conflict | null {
+  if (error instanceof GraphqlOperationError) {
+    if (action === 'status' && error.code === 'COMPLAINT_RESOLVED') {
+      return 'complaint-resolved';
+    }
+    if (typeof action !== 'string' && error.code === 'REPORT_ALREADY_RESOLVED') {
+      return 'report-resolved';
+    }
+  }
+  return null;
+}
+
 function describeReportCheck(report: ComplaintReport | undefined, alreadyResolved = false): string {
   if (report === undefined) {
     return 'La denuncia ya no aparece en el detalle del reclamo.';
@@ -712,6 +752,9 @@ function describeCheck(action: ActionKind, complaint: ManagedComplaint, draft: S
   const later = 'Si el envío anterior sigue en curso en el servidor, podría reflejarse más tarde.';
   switch (action) {
     case 'status':
+      if (complaint.status === 'RESOLVED') {
+        return 'El reclamo figura como resuelto. No podemos saber si lo cerró el envío anterior u otra acción.';
+      }
       return draft !== null && draft.status === complaint.status
         ? `Estado actual: «${statusLabel(complaint.status)}». No podemos saber si lo aplicó el envío anterior u otra acción. Tu nota sigue en el formulario.`
         : `Estado actual: «${statusLabel(complaint.status)}». El cambio que intentaste no aparece reflejado. ${later}`;

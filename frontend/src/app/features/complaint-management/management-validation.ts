@@ -8,8 +8,12 @@ export function countChars(text: string): number {
 
 export type FieldProblem = 'blank' | 'too_long';
 
-export function noteProblem(note: string): FieldProblem | null {
-  return countChars(note) > NOTE_MAX_LENGTH ? 'too_long' : null;
+export function noteProblem(note: string, required = false): FieldProblem | null {
+  const length = countChars(note);
+  if (required && length === 0) {
+    return 'blank';
+  }
+  return length > NOTE_MAX_LENGTH ? 'too_long' : null;
 }
 
 export function reasonProblem(reason: string): FieldProblem | null {

@@ -121,9 +121,16 @@
     @if (store.uncertain(); as uncertain) {
       <section class="uncertain" aria-labelledby="uncertain-title">
         <h3 #checkHeading tabindex="-1" id="uncertain-title">
-          <cp-icon name="alert" /> {{ uncertain.alreadyResolved ? 'La denuncia ya fue resuelta' : 'No pudimos confirmar el resultado' }}
+          <cp-icon name="alert" />
+          @switch (uncertain.conflict) {
+            @case ('complaint-resolved') { El reclamo ya fue resuelto }
+            @case ('report-resolved') { La denuncia ya fue resuelta }
+            @default { No pudimos confirmar el resultado }
+          }
         </h3>
-        @if (uncertain.alreadyResolved) {
+        @if (uncertain.conflict === 'complaint-resolved') {
+          <p>El cambio no se aplicó. Actualiza el detalle; no se volverá a enviar el cambio de estado.</p>
+        } @else if (uncertain.conflict === 'report-resolved') {
           <p>Comprueba el estado actual para ver cómo quedó la denuncia y el reclamo.</p>
         } @else {
           <p>
@@ -204,13 +211,15 @@
     </section>
 
     @if (draft !== null) {
+      @let closing = draft.status === 'RESOLVED';
       <section class="block" aria-labelledby="status-title">
         <h3 id="status-title" class="block-title">Cambiar estado operacional</h3>
         <form (submit)="submitStatus($event)" novalidate>
           <div class="field">
             <label for="status">Nuevo estado</label>
             <div class="select">
-              <select id="status" [disabled]="store.submitting()" (change)="onStatus($event)">
+              <select id="status" [disabled]="store.submitting()"
+                [attr.aria-describedby]="closing ? 'closure-warning' : null" (change)="onStatus($event)">
                 @for (status of statuses; track status) {
                   <option [value]="status" [selected]="status === draft.status">
                     {{ statusLabel(status) }}{{ status === complaint.status ? ' (actual)' : '' }}
@@ -219,23 +228,26 @@
               </select>
               <cp-icon name="chevron-down" class="caret" />
             </div>
-            @if (reopening()) {
-              <p class="hint">Reabrirás un reclamo que estaba resuelto.</p>
+            @if (closing) {
+              <p id="closure-warning" class="notice" role="status">
+                <strong>El cierre es definitivo.</strong> No podrás reabrir el reclamo y la nota será visible para los residentes.
+              </p>
             }
           </div>
 
           <div class="field">
-            <label for="note">Nota de gestión (opcional)</label>
+            <label for="note">{{ closing ? 'Nota de cierre (obligatoria)' : 'Nota de gestión (opcional)' }}</label>
             <textarea
               id="note"
               rows="3"
               [value]="draft.note"
               [disabled]="store.submitting()"
+              [required]="closing"
               [attr.aria-invalid]="problems.note !== null ? 'true' : null"
-              [attr.aria-describedby]="problems.note !== null ? 'note-count note-error' : 'note-count'"
+              [attr.aria-describedby]="'note-count' + (closing ? ' closure-warning' : '') + (problems.note !== null ? ' note-error' : '')"
               (input)="onNote($event)"
             ></textarea>
-            <p id="note-count" class="count" [class.over]="problems.note !== null">
+            <p id="note-count" class="count" [class.over]="problems.note === 'too_long'">
               <span class="tabular">{{ store.noteLength() }}</span>/{{ noteMax }}
             </p>
             @if (problems.note; as problem) {
@@ -249,6 +261,8 @@
           </button>
         </form>
       </section>
+    } @else if (complaint.status === 'RESOLVED') {
+      <p class="notice">El reclamo está resuelto. El cierre es definitivo y no se puede cambiar su estado.</p>
     }
 
     <section class="block" aria-labelledby="history-title">
