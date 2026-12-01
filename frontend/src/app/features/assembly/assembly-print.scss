@@ -192,6 +192,12 @@
     font-size: inherit;
   }
 
+  .pending-report {
+    border-color: currentColor;
+    background: transparent;
+    color: inherit;
+  }
+
   .cat,
   .kpi {
     gap: 2mm;

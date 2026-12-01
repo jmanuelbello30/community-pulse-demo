@@ -1,19 +1,11 @@
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
-import {
-  prop,
-  readArray,
-  readInt,
-  readIsoDate,
-  readIsoDateTime,
-  readObject,
-  readString,
-  readBoolean,
-} from '../../core/graphql/decode';
+import { prop, readArray, readInt, readIsoDate, readObject, readString } from '../../core/graphql/decode';
 import { GraphqlClient, GraphqlOperation } from '../../core/graphql/graphql-client';
 import { DateRange, rangeToQueryParams } from '../../core/period/period';
 import { CATEGORY_FIELDS, decodeCategory, decodeStatus } from '../../shared/model/complaint-types';
-import { ComplaintStatsResponse, RankedComplaint } from './summary-model';
+import { decodeRanked, RANKED_COMPLAINT_FIELDS } from '../../shared/model/ranked-complaint';
+import { ComplaintStatsResponse } from './summary-model';
 
 /** Ranking size of the "most supported" block. The API accepts 1 to 50. */
 export const TOP_LIMIT = 5;
@@ -28,26 +20,10 @@ const COMPLAINT_STATS: GraphqlOperation = {
     byStatus { status count }
     byCategory { category { ${CATEGORY_FIELDS} } count }
     weekly { weekStart weekEnd count }
-    topComplaints {
-      id title status anonymous createdAt affectedCount
-      category { ${CATEGORY_FIELDS} }
-    }
+    topComplaints { ${RANKED_COMPLAINT_FIELDS} }
   }
 }`,
 };
-
-export function decodeRanked(value: unknown, path: string): RankedComplaint {
-  const item = readObject(value, path);
-  return {
-    id: prop(item, 'id', path, readString),
-    title: prop(item, 'title', path, readString),
-    status: prop(item, 'status', path, decodeStatus),
-    anonymous: prop(item, 'anonymous', path, readBoolean),
-    createdAt: prop(item, 'createdAt', path, readIsoDateTime),
-    affectedCount: prop(item, 'affectedCount', path, readInt),
-    category: prop(item, 'category', path, decodeCategory),
-  };
-}
 
 export function decodeComplaintStats(data: unknown, path: string): ComplaintStatsResponse {
   const stats = readObject(readObject(data, path)['complaintStats'], `${path}.complaintStats`);

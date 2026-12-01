@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { RouterLink, RouterOutlet } from '@angular/router';
 import { SessionService } from '../core/auth/session.service';
 import { formatLongInstant } from '../core/period/calendar-date';
+import { ResidentPublicationToast } from '../features/resident-complaints/resident-publication-toast';
 import { ResidentSanction } from '../features/resident-complaints/resident-sanction';
 import { LogoMarkComponent } from '../shared/ui/brand';
 import { IconComponent } from '../shared/ui/icon';
@@ -9,7 +10,7 @@ import { IconComponent } from '../shared/ui/icon';
 @Component({
   selector: 'cp-resident-shell',
   imports: [RouterLink, RouterOutlet, LogoMarkComponent, IconComponent],
-  providers: [ResidentSanction],
+  providers: [ResidentSanction, ResidentPublicationToast],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (session.user(); as user) {
@@ -42,6 +43,11 @@ import { IconComponent } from '../shared/ui/icon';
         }
         <router-outlet />
       </main>
+      <div class="publication-toast" role="status" aria-live="polite" aria-atomic="true">
+        @for (notice of publicationToast.visible(); track notice) {
+          <p><cp-icon name="check-circle" /> Reclamo publicado</p>
+        }
+      </div>
     }
   `,
   styles: `
@@ -60,11 +66,14 @@ import { IconComponent } from '../shared/ui/icon';
     .skip { position: absolute; z-index: 2; top: var(--space-sm); left: var(--layout-gutter); transform: translateY(-200%); padding: var(--space-sm); background: var(--color-surface); }
     .skip:focus { transform: none; }
     .restriction { display: flex; flex-wrap: wrap; gap: var(--space-md); align-items: center; justify-content: space-between; max-width: var(--layout-content-max); margin: var(--space-md) auto 0; padding: var(--space-md) var(--layout-gutter); background: var(--color-warning-bg); color: var(--color-warning-text); }
+    .publication-toast { position: fixed; inset-inline: var(--layout-gutter); inset-block-end: var(--space-md); z-index: 2; display: flex; justify-content: end; pointer-events: none; }
+    .publication-toast p { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border-radius: var(--radius-md); background: var(--color-forest); color: var(--color-on-dark); font-weight: 600; }
     @media (max-width: 40rem) { .account span { display: none; } }
   `,
 })
 export class ResidentShell {
   protected readonly session = inject(SessionService);
   protected readonly sanction = inject(ResidentSanction);
+  protected readonly publicationToast = inject(ResidentPublicationToast);
   protected readonly date = formatLongInstant;
 }

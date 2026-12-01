@@ -2,11 +2,12 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
 import { RouterLink } from '@angular/router';
 import { formatInstantDate } from '../../core/period/calendar-date';
 import { formatCount, formatShare } from '../../shared/format';
+import { RankedComplaint } from '../../shared/model/ranked-complaint';
 import { CategoryChipComponent, StatusChipComponent, SupportsChipComponent } from '../../shared/ui/chips';
 import { IconComponent } from '../../shared/ui/icon';
 import { categoryStyle } from '../../shared/ui/category-style';
 import { StateMessageComponent } from '../../shared/ui/state-message';
-import { CategoryRow, RankedComplaint, SummaryView } from './summary-model';
+import { CategoryRow, SummaryView } from './summary-model';
 
 const CARD = `
   :host { display: block; }
@@ -296,6 +297,9 @@ export class CategoryBlockComponent {
                 <div class="chips">
                   <cp-category-chip [slug]="item.category.slug" [name]="item.category.name" />
                   <cp-status-chip [status]="item.status" />
+                  @if (item.hasPendingReports) {
+                    <span class="pending-report">Denuncia pendiente</span>
+                  }
                   @if (item.anonymous) {
                     <span class="anon"><cp-icon name="eye-off" /> Publicación anónima</span>
                   }
@@ -329,6 +333,7 @@ export class CategoryBlockComponent {
     @media (min-width: 768px) { li { grid-template-columns: auto 1fr auto; align-items: center; } }
     .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
     .anon { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.125rem 0.625rem; border-radius: var(--radius-full); background: var(--color-surface-muted); color: var(--color-text-muted); font-size: var(--text-xs); font-weight: 500; --icon-size: 0.875rem; }
+    .pending-report { padding: 0.125rem 0.625rem; border: 1px solid var(--color-warning-border); border-radius: var(--radius-full); background: var(--color-warning-bg); color: var(--color-warning-text); font-size: var(--text-xs); font-weight: 600; line-height: 1.25rem; }
     h3 { font-size: var(--text-lg); font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
     .review { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; min-height: var(--control-height); padding: 0 var(--space-md); border-radius: var(--radius-lg); background: var(--color-mint); color: var(--color-primary-strong-hover); font-weight: 600; text-decoration: none; white-space: nowrap; }
     .review:hover { background: var(--color-forest); color: #fff; }

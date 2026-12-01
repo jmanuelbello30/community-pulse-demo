@@ -76,7 +76,7 @@ describe('assembly report mapper', () => {
   it('has no author, description or notes in any ranking row', () => {
     const [row] = view().ranking;
     expect(Object.keys(row ?? {}).sort()).toEqual(
-      ['affectedCount', 'anonymous', 'category', 'createdAt', 'id', 'status', 'title'].sort(),
+      ['affectedCount', 'anonymous', 'category', 'createdAt', 'hasPendingReports', 'id', 'status', 'title'].sort(),
     );
   });
 
@@ -101,6 +101,11 @@ describe('assembly report mapper', () => {
 });
 
 describe('assembly report decoding', () => {
+  it.each([undefined, null, 'true'])('rejects an invalid pending report flag (%s)', (hasPendingReports) => {
+    const data = assemblyData({ prioritizedComplaints: [rankedNode('1', { hasPendingReports })] });
+    expect(() => decodeAssemblyReport(data, 'data')).toThrow(ResponseShapeError);
+  });
+
   it('rejects an unknown status', () => {
     const data = assemblyData({ statusTotals: [{ status: 'ARCHIVED', count: 1 }] });
     expect(() => decodeAssemblyReport(data, 'data')).toThrow(ResponseShapeError);

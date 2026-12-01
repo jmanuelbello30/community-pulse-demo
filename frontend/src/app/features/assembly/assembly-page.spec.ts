@@ -5,7 +5,7 @@ import { Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { routes } from '../../app.routes';
 import { authInterceptor } from '../../core/graphql/auth.interceptor';
-import { assemblyData, emptyAssemblyData } from '../../../testing/assembly-fixtures';
+import { assemblyData, emptyAssemblyData, rankedNode } from '../../../testing/assembly-fixtures';
 import {
   expectOperation,
   pending,
@@ -152,6 +152,44 @@ const text = (): string => (root().textContent ?? '').replace(/ /g, ' ');
   });
 
   describe('printing', () => {
+    it('prints the pending report label in the ranking without changing counts or order', async () => {
+      const request = await openReport(assemblyData({
+        prioritizedComplaints: [
+          rankedNode('9', { affectedCount: 34 }),
+          rankedNode('2', { affectedCount: 28, hasPendingReports: true }),
+        ],
+      }));
+      expect(request.request.body).toMatchObject({ query: expect.stringMatching(/\bhasPendingReports\b/) });
+
+      const rows = (): unknown[] => Array.from(element('.document').querySelectorAll('tbody tr'), (row) => {
+        const label = row.querySelector('.pending-report');
+        expect(label?.closest('.screen-only')).toBeFalsy();
+        return [
+          row.querySelector('.num')?.textContent?.trim(),
+          row.querySelector('.title div')?.textContent?.trim(),
+          row.querySelector('cp-supports-chip')?.textContent?.trim(),
+          row.querySelector('cp-status-chip')?.textContent?.trim(),
+          label?.textContent?.trim() ?? null,
+        ];
+      });
+      const expected = [
+        ['1', 'Reclamo 9', '34 apoyos', 'Nuevo', null],
+        ['2', 'Reclamo 2', '28 apoyos', 'Nuevo', 'Denuncia pendiente'],
+      ];
+      const counts = (): (string | undefined)[] =>
+        Array.from(element('.document').querySelectorAll('.kpi-value'), (entry) => entry.textContent?.trim());
+
+      expect(rows()).toEqual(expected);
+      expect(counts()).toEqual(['40', '8', '10', '12', '10']);
+      print.mockImplementation(() => {
+        expect(rows()).toEqual(expected);
+        expect(counts()).toEqual(['40', '8', '10', '12', '10']);
+      });
+      printButton().click();
+      expect(print).toHaveBeenCalledOnce();
+      expect(pending(http, 'AssemblyReport')).toHaveLength(0);
+    });
+
     it('is disabled while loading and while the report failed, and enabled with a report', async () => {
       await open(URL);
       expect(printButton().disabled).toBe(true);

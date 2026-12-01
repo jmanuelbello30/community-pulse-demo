@@ -10,7 +10,7 @@ import {
   replyNetworkFailure,
   variablesOf,
 } from '../../../testing/graphql-testing';
-import { category, listData, listNode } from '../../../testing/management-fixtures';
+import { category, listData, listNode } from './management-test-fixtures';
 import { ManagementListStore, ListState, planRecovery } from './list-store';
 import { DEFAULT_FILTERS, FIRST_PAGE, ListQuery } from './management-query';
 

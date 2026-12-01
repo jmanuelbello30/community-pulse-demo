@@ -34,8 +34,8 @@
     </p>
   }
   @if (publishedId(); as id) {
-    <p class="limit" role="status">
-      Tu reclamo se publicó. <a [routerLink]="[listUrl, id]">Ver reclamo</a>
+    <p class="limit">
+      <a [routerLink]="[listUrl, id]">Ver reclamo</a>
     </p>
   }
 
@@ -165,23 +165,32 @@
       </div>
       @for (match of matches(); track match.id) {
         <article class="match">
-          <div class="match-chips">
+          <div class="chips">
             <cp-category-chip [slug]="match.category.slug" [name]="match.category.name" />
             <cp-status-chip [status]="match.status" />
+            @if (match.hasPendingReports) {
+              <cp-reported-complaint-chip />
+            }
           </div>
           <h3>{{ match.title }}</h3>
           <p class="excerpt">{{ match.description }}</p>
           <div class="match-actions">
-            <cp-supports-chip [count]="match.supportsCount" />
+            <div class="match-support">
+              <cp-supports-chip [count]="match.supportsCount" />
+              <span class="support-status" [class.supported]="!match.viewerIsAuthor && match.viewerHasSupported">{{
+                match.viewerIsAuthor ? 'Tu reclamo' : match.viewerHasSupported ? 'Ya apoyaste' : 'Sin apoyar'
+              }}</span>
+            </div>
+            @let reviewLabel = match.viewerIsAuthor || match.viewerHasSupported ? 'Ver detalle' : 'Revisar para apoyar';
             <button
               #reviewButton
               type="button"
               class="secondary"
               [disabled]="publication() === 'sending'"
-              [attr.aria-label]="'Revisar para apoyar: ' + match.title"
+              [attr.aria-label]="reviewLabel + ': ' + match.title"
               (click)="openReview(match.id, reviewButton)"
             >
-              Revisar para apoyar
+              {{ reviewLabel }}
             </button>
           </div>
         </article>
@@ -242,7 +251,7 @@
 @if (reviewId(); as id) {
   <cp-modal
     #reviewModal
-    heading="Revisar para apoyar"
+    [heading]="reviewHeading()"
     describedBy="publish-review-hint"
     [busy]="reviewBusy()"
     (dismissed)="closeReview()"
@@ -261,6 +270,11 @@
         Volver al formulario
       </button>
     </div>
-    <cp-resident-complaint-detail [id]="id" (busyChange)="reviewBusy.set($event)" />
+    <cp-resident-complaint-detail
+      [id]="id"
+      (busyChange)="reviewBusy.set($event)"
+      (supportStateChange)="updateReviewedSupport($event)"
+      (reportStateChange)="updateReviewedReport($event)"
+    />
   </cp-modal>
 }

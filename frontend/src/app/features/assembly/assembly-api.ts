@@ -12,7 +12,7 @@ import {
 import { GraphqlClient, GraphqlOperation } from '../../core/graphql/graphql-client';
 import { DateRange, rangeToQueryParams } from '../../core/period/period';
 import { CATEGORY_FIELDS, decodeCategory, decodeStatus } from '../../shared/model/complaint-types';
-import { decodeRanked } from '../summary/summary-api';
+import { decodeRanked, RANKED_COMPLAINT_FIELDS } from '../../shared/model/ranked-complaint';
 import { AssemblyReportResponse } from './assembly-model';
 
 /** Rows of the "most supported" table. The API accepts 1 to 50. */
@@ -28,10 +28,7 @@ const ASSEMBLY_REPORT: GraphqlOperation = {
     totalComplaints
     statusTotals { status count }
     categories { category { ${CATEGORY_FIELDS} } count }
-    prioritizedComplaints {
-      id title status anonymous createdAt affectedCount
-      category { ${CATEGORY_FIELDS} }
-    }
+    prioritizedComplaints { ${RANKED_COMPLAINT_FIELDS} }
   }
 }`,
 };

@@ -19,13 +19,15 @@ import { GraphqlOperationError } from '../../core/graphql/errors';
 import { formatLongInstant } from '../../core/period/calendar-date';
 import {
   CategoryChipComponent,
+  ReportedComplaintChipComponent,
   StatusChipComponent,
   SupportsChipComponent,
 } from '../../shared/ui/chips';
 import { IconComponent } from '../../shared/ui/icon';
 import { ModalComponent } from '../../shared/ui/modal';
-import { ResidentApi } from './resident-api';
-import { ResidentComplaintDetail } from './resident-detail';
+import { ResidentApi, ResidentReportSnapshot } from './resident-api';
+import { ResidentComplaintDetail, ResidentSupportSnapshot } from './resident-detail';
+import { ResidentPublicationToast } from './resident-publication-toast';
 import { ResidentSanction } from './resident-sanction';
 
 type Catalog = ObservedValueOf<ReturnType<ResidentApi['categories']>>;
@@ -60,6 +62,7 @@ function textControl(max: number): FormControl<string> {
     RouterLink,
     IconComponent,
     CategoryChipComponent,
+    ReportedComplaintChipComponent,
     StatusChipComponent,
     SupportsChipComponent,
     ModalComponent,
@@ -75,6 +78,7 @@ export class ResidentPublishPage {
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
   private readonly sanction = inject(ResidentSanction);
+  private readonly toast = inject(ResidentPublicationToast);
   private readonly identity = inject(SessionIdentity);
   private readonly epoch = this.identity.epoch;
 
@@ -102,8 +106,15 @@ export class ResidentPublishPage {
   protected readonly matchState = signal<LoadState>('idle');
   protected readonly nextCursor = signal<string | null>(null);
   protected readonly reviewId = signal<string | null>(null);
+  protected readonly reviewHeading = computed(() => {
+    const match = this.matches().find(({ id }) => id === this.reviewId());
+    return match?.viewerIsAuthor || match?.viewerHasSupported ? 'Detalle del reclamo' : 'Revisar para apoyar';
+  });
   protected readonly reviewBusy = signal(false);
   private readonly reviewModal = viewChild('reviewModal', { read: ElementRef<HTMLElement> });
+  private readonly reviewDetail = viewChild(ResidentComplaintDetail);
+  private reviewLookup: Subscription | null = null;
+  private readonly supportRefreshes = new Map<string, Subscription>();
   private inertBackground: HTMLElement[] = [];
   private lookup = new Subscription();
   private lookupText = '';
@@ -137,10 +148,13 @@ export class ResidentPublishPage {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (categories) => {
+          if (this.identity.epoch !== this.epoch) return;
           this.categories.set(categories);
           this.catalogState.set('ready');
         },
-        error: () => this.catalogState.set('error'),
+        error: () => {
+          if (this.identity.epoch === this.epoch) this.catalogState.set('error');
+        },
       });
   }
 
@@ -164,6 +178,7 @@ export class ResidentPublishPage {
   protected openReview(id: string, opener: HTMLButtonElement): void {
     if (this.reviewId() !== null || this.publication() === 'sending') return;
     opener.focus();
+    this.reviewLookup = this.lookup;
     this.reviewId.set(id);
     afterNextRender(
       {
@@ -194,8 +209,61 @@ export class ResidentPublishPage {
 
   protected closeReview(): void {
     if (this.reviewBusy()) return;
+    const id = this.reviewId();
+    const refresh =
+      id !== null && this.reviewLookup === this.lookup && this.reviewDetail()?.supportUncertain();
     this.releaseBackground();
     this.reviewId.set(null);
+    this.reviewLookup = null;
+    if (refresh) this.refreshSupport(id);
+  }
+
+  protected updateReviewedSupport(support: ResidentSupportSnapshot): void {
+    if (
+      this.reviewId() !== support.id ||
+      this.reviewLookup !== this.lookup ||
+      this.identity.epoch !== this.epoch
+    )
+      return;
+    this.supportRefreshes.get(support.id)?.unsubscribe();
+    this.patchSupport(support);
+  }
+
+  protected updateReviewedReport({ id, hasPendingReports, viewerHasReported }: ResidentReportSnapshot): void {
+    if (this.reviewId() !== id || this.reviewLookup !== this.lookup || this.identity.epoch !== this.epoch) return;
+    this.matches.update((matches) => matches.map((match) =>
+      match.id === id && (match.hasPendingReports !== hasPendingReports || match.viewerHasReported !== viewerHasReported)
+        ? { ...match, hasPendingReports, viewerHasReported }
+        : match,
+    ));
+  }
+
+  private refreshSupport(id: string): void {
+    if (this.identity.epoch !== this.epoch) return;
+    // A newer refresh or trusted dialog update supersedes this read for this card only.
+    this.supportRefreshes.get(id)?.unsubscribe();
+    const refresh = this.api
+      .detail(id)
+      .pipe(take(1))
+      .subscribe({
+        next: (complaint) => {
+          if (complaint.id === id && this.identity.epoch === this.epoch)
+            this.patchSupport(complaint);
+        },
+        error: () => undefined, // No trusted replacement; keep the last known values.
+      });
+    if (refresh.closed) return;
+    this.supportRefreshes.set(id, refresh);
+    refresh.add(() => this.supportRefreshes.delete(id));
+    this.lookup.add(refresh);
+  }
+
+  private patchSupport({ id, supportsCount, viewerHasSupported, viewerIsAuthor }: ResidentSupportSnapshot): void {
+    this.matches.update((matches) =>
+      matches.map((match) =>
+        match.id === id ? { ...match, supportsCount, viewerHasSupported, viewerIsAuthor } : match,
+      ),
+    );
   }
 
   protected fieldErrors(field: Field): readonly string[] {
@@ -236,15 +304,15 @@ export class ResidentPublishPage {
       })
       .pipe(take(1), defaultIfEmpty(null), takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (result) => {
+        next: (id) => {
           if (this.identity.epoch !== this.epoch) return;
-          if (result === null) {
+          if (!id?.trim()) {
             this.markUncertain();
             return;
           }
-          const { id } = result;
           this.publishedId.set(id);
           this.publication.set('published');
+          this.toast.expectArrival(this.epoch, this.router.serializeUrl(this.router.createUrlTree([LIST_URL, id])));
           // Keep the confirmed result and its link if navigation cannot complete.
           void this.router.navigate([LIST_URL, id]).catch(() => undefined);
         },

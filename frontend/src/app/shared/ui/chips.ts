@@ -34,6 +34,7 @@ const CHIP_STYLES = `
   .tone-primary { background: var(--color-mint); color: var(--color-primary-strong-hover); border-color: var(--color-mint-subtle); }
   .tone-info { background: var(--color-info-bg); color: var(--color-info-text); border-color: var(--color-info-border); }
   .tone-warning { background: var(--color-warning-bg); color: var(--color-warning-text); border-color: var(--color-warning-border); }
+  .tone-danger { background: var(--color-danger-bg); color: var(--color-danger-text); border-color: var(--color-danger-border); }
   .tone-category { background: var(--color-category-bg); color: var(--color-category-text); border-color: #ede9fe; }
 `;
 
@@ -64,6 +65,15 @@ export class CategoryChipComponent {
   readonly name = input.required<string>();
   protected readonly style = computed(() => categoryStyle(this.slug()));
 }
+
+@Component({
+  selector: 'cp-reported-complaint-chip',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'report-badge' },
+  template: `<span class="chip tone-danger">Reclamo denunciado</span>`,
+  styles: CHIP_STYLES,
+})
+export class ReportedComplaintChipComponent {}
 
 @Component({
   selector: 'cp-supports-chip',

@@ -1,14 +1,19 @@
 import { Injectable, OnDestroy, computed, inject, signal } from '@angular/core';
-import { Observable, Subscription } from 'rxjs';
+import { EMPTY, Observable, Subscription, expand, filter, map, of, switchMap, take } from 'rxjs';
 import { GraphqlOperationError, GraphqlRequestError } from '../../core/graphql/errors';
 import { FailureKind, describeFailure } from '../../core/graphql/failure';
 import { ComplaintStatus } from '../../shared/model/complaint-types';
 import { statusLabel } from '../../shared/ui/chips';
 import {
   HISTORY_PAGE_SIZE,
+  ComplaintReport,
   HistoryPage,
   ManagedComplaint,
+  ManagedDetail,
   ManagementApi,
+  REPORT_STATUS_LABELS,
+  ReportDecision,
+  ReportsPage,
   StatusChange,
 } from './management-api';
 import { FieldProblem, countChars, noteProblem, reasonProblem } from './management-validation';
@@ -28,9 +33,20 @@ export interface HistoryView {
 export type DetailState =
   | { readonly kind: 'loading' }
   | { readonly kind: 'error'; readonly failure: FailureKind }
-  | { readonly kind: 'ready'; readonly complaint: ManagedComplaint; readonly history: HistoryView };
+  | { readonly kind: 'ready'; readonly complaint: ManagedComplaint; readonly history: HistoryView; readonly reports: ReportsView };
 
-export type ActionKind = 'status' | 'hide' | 'restore';
+interface ReportsView extends ReportsPage {
+  readonly loadingMore: boolean;
+  readonly loadFailed: boolean;
+}
+
+interface ReportConfirmation {
+  readonly reportId: string;
+  readonly decision: ReportDecision;
+}
+
+type ActionKind = 'status' | 'hide' | 'restore';
+type Submission = ActionKind | ReportConfirmation;
 export type Dialog = 'hide' | 'restore' | null;
 
 export interface Feedback {
@@ -40,7 +56,8 @@ export interface Feedback {
 
 /** A submission whose outcome is unknown (network or server failure). */
 export interface Uncertain {
-  readonly action: ActionKind;
+  readonly action: Submission;
+  readonly alreadyResolved?: boolean;
   readonly checking: boolean;
   readonly checkFailed: boolean;
 }
@@ -68,6 +85,11 @@ function historyFrom(page: HistoryPage): HistoryView {
   };
 }
 
+function mergeReports(previous: ReportsPage, next: ReportsPage): ReportsPage {
+  const known = new Set(previous.entries.map((entry) => entry.id));
+  return { ...next, entries: [...previous.entries, ...next.entries.filter((entry) => !known.has(entry.id))] };
+}
+
 function field(details: Readonly<Record<string, readonly string[]>> | null, key: string): FieldProblem | null {
   const problems = details?.[key] ?? [];
   if (problems.includes('too_long')) {
@@ -77,8 +99,8 @@ function field(details: Readonly<Record<string, readonly string[]>> | null, key:
 }
 
 /**
- * State of the complaint being managed: detail, paginated history, drafts and
- * the three mutations. Rules it enforces:
+ * State of the complaint being managed: detail, paginated history and reports, drafts and
+ * mutations. Rules it enforces:
  * - one submission per complaint at a time, and never an automatic retry;
  * - a response only touches the complaint it was sent for;
  * - after a network or server failure the outcome is uncertain: nothing can be
@@ -96,6 +118,8 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   private detailRequest = 0;
   /** Bumped whenever the history is replaced, so a late "load more" cannot append to a new history. */
   private historyGeneration = 0;
+  private reportsSubscription: Subscription | null = null;
+  private checkSubscription: Subscription | null = null;
   private readonly inFlight = new Map<string, Subscription>();
 
   private readonly stateSignal = signal<DetailState>({ kind: 'loading' });
@@ -106,6 +130,8 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
 
   private readonly dialogSignal = signal<Dialog>(null);
   readonly dialog = this.dialogSignal.asReadonly();
+  private readonly reportConfirmationSignal = signal<ReportConfirmation | null>(null);
+  readonly reportConfirmation = this.reportConfirmationSignal.asReadonly();
   private readonly reasonSignal = signal('');
   readonly reason = this.reasonSignal.asReadonly();
 
@@ -186,6 +212,7 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   private resetForm(): void {
     this.draftSignal.set(null);
     this.dialogSignal.set(null);
+    this.reportConfirmationSignal.set(null);
     this.reasonSignal.set('');
     this.feedbackSignal.set(null);
     this.historyNoticeSignal.set(null);
@@ -196,6 +223,8 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
 
   private fetch(id: string): void {
     this.detailSubscription?.unsubscribe();
+    this.reportsSubscription?.unsubscribe();
+    this.checkSubscription?.unsubscribe();
     const request = ++this.detailRequest;
     this.historyGeneration++;
     this.stateSignal.set({ kind: 'loading' });
@@ -204,7 +233,7 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
         if (request !== this.detailRequest) {
           return;
         }
-        this.stateSignal.set({ kind: 'ready', complaint: detail.complaint, history: historyFrom(detail.history) });
+        this.applyDetail(detail);
         this.draftSignal.set({ status: detail.complaint.status, note: '' });
       },
       error: (error: unknown) => {
@@ -213,6 +242,39 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
         }
       },
     });
+  }
+
+  private applyDetail(detail: ManagedDetail): void {
+    this.stateSignal.set({
+      kind: 'ready',
+      complaint: detail.complaint,
+      history: historyFrom(detail.history),
+      reports: { ...detail.reports, loadingMore: false, loadFailed: false },
+    });
+  }
+
+  loadMoreReports(): void {
+    const state = this.stateSignal();
+    if (state.kind !== 'ready' || this.blocked() || state.reports.loadingMore ||
+        !state.reports.hasNextPage || state.reports.endCursor === null) {
+      return;
+    }
+    this.patchReports({ loadingMore: true, loadFailed: false });
+    this.reportsSubscription = this.api.reportsAfter(state.complaint.id, state.reports.endCursor).subscribe({
+      next: (page) => {
+        const current = this.stateSignal();
+        if (current.kind === 'ready') {
+          this.patchReports({ ...mergeReports(current.reports, page), loadingMore: false });
+        }
+      },
+      error: () => this.patchReports({ loadingMore: false, loadFailed: true }),
+    });
+  }
+
+  private patchReports(patch: Partial<ReportsView>): void {
+    this.stateSignal.update((state) => state.kind === 'ready'
+      ? { ...state, reports: { ...state.reports, ...patch } }
+      : state);
   }
 
   // ---- History ----
@@ -271,7 +333,7 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   refreshHistory(): void {
     const id = this.currentId;
     const state = this.stateSignal();
-    if (id === null || state.kind !== 'ready') {
+    if (id === null || state.kind !== 'ready' || this.uncertain() !== null) {
       return;
     }
     const previous = state.history.entries.length;
@@ -282,8 +344,8 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
         if (generation !== this.historyGeneration || id !== this.currentId) {
           return;
         }
-        // The complaint comes back fresh too, but the draft the user is typing stays.
-        this.stateSignal.set({ kind: 'ready', complaint: detail.complaint, history: historyFrom(detail.history) });
+        // An overlapping write may already have newer complaint and report fields.
+        this.patchHistory(historyFrom(detail.history));
         this.historyNoticeSignal.set(
           previous > HISTORY_PAGE_SIZE
             ? `Historial actualizado: se muestran de nuevo los primeros ${HISTORY_PAGE_SIZE} cambios. Usa «Cargar más cambios» para ver el resto.`
@@ -324,6 +386,7 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
     if (this.blocked()) {
       return;
     }
+    this.cancelReportConfirmation();
     this.dialogSignal.set(dialog);
   }
 
@@ -337,6 +400,41 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
   }
 
   // ---- Mutations ----
+
+  openReportConfirmation(reportId: string, decision: ReportDecision): boolean {
+    const state = this.stateSignal();
+    if (state.kind !== 'ready' || this.blocked() || this.dialog() !== null ||
+        !state.reports.entries.some((report) => report.id === reportId && report.status === 'PENDING')) {
+      return false;
+    }
+    this.reportConfirmationSignal.set({ reportId, decision });
+    return true;
+  }
+
+  cancelReportConfirmation(): void {
+    this.reportConfirmationSignal.set(null);
+  }
+
+  resolveReport(): void {
+    const state = this.stateSignal();
+    const action = this.reportConfirmation();
+    if (state.kind !== 'ready' || action === null || this.blocked() ||
+        !state.reports.entries.some((report) => report.id === action.reportId && report.status === 'PENDING')) {
+      return;
+    }
+    const id = state.complaint.id;
+    this.run(action, id, this.api.resolveReport(id, action.reportId, action.decision), ({ complaint, report }) => {
+      this.applyComplaint(complaint);
+      const current = this.stateSignal();
+      if (current.kind === 'ready') {
+        this.patchReports({ entries: current.reports.entries.map((entry) => entry.id === report.id ? report : entry) });
+      }
+      this.feedbackSignal.set({
+        tone: 'success',
+        text: report.status === 'DISMISSED' ? 'Denuncia descartada.' : 'Denuncia confirmada. El reclamo está oculto.',
+      });
+    });
+  }
 
   saveStatus(): void {
     const state = this.stateSignal();
@@ -414,16 +512,19 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
    * attempt of something that already happened. The result only touches the
    * screen if the same complaint is still shown; the list is always refreshed.
    */
-  private run<T>(action: ActionKind, id: string, request: Observable<T>, onSuccess: (result: T) => void): void {
+  private run<T>(action: Submission, id: string, request: Observable<T>, onSuccess: (result: T) => void): void {
     if (this.inFlight.has(id) || this.blocked()) {
       return;
     }
     this.feedbackSignal.set(null);
     this.historyNoticeSignal.set(null);
     this.fieldErrorsSignal.set(NO_ERRORS);
+    this.cancelReportConfirmation();
     this.markPending(id, true);
+    let settled = false;
     const subscription = request.subscribe({
       next: (result) => {
+        settled = true;
         this.finish(id);
         if (id === this.currentId) {
           onSuccess(result);
@@ -432,8 +533,17 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
       },
       error: (error: unknown) => {
         this.finish(id);
+        const alreadyResolved = typeof action !== 'string' && error instanceof GraphqlOperationError &&
+          error.code === 'REPORT_ALREADY_RESOLVED';
         if (id === this.currentId) {
-          this.fail(action, error);
+          this.fail(action, error, alreadyResolved);
+        } else if (alreadyResolved) {
+          this.sync.changed$.next(id);
+        }
+      },
+      complete: () => {
+        if (!settled) {
+          this.finish(id);
         }
       },
     });
@@ -467,9 +577,15 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
     }
   }
 
-  private fail(action: ActionKind, error: unknown): void {
+  private fail(action: Submission, error: unknown, alreadyResolved: boolean): void {
+    if (alreadyResolved) {
+      this.uncertainSignal.set({ action, alreadyResolved: true, checking: false, checkFailed: false });
+      this.checkCurrentState();
+      return;
+    }
     if (error instanceof GraphqlRequestError) {
       // The request may or may not have reached the database: do not claim either.
+      this.dialogSignal.set(null);
       this.uncertainSignal.set({ action, checking: false, checkFailed: false });
       return;
     }
@@ -509,34 +625,87 @@ export class ManagementDetailStore implements OnDestroy, UnsavedSource {
     if (id === null || uncertain === null || uncertain.checking) {
       return;
     }
-    this.uncertainSignal.set({ ...uncertain, checking: true, checkFailed: false });
+    const checking = { ...uncertain, checking: true, checkFailed: false };
+    this.uncertainSignal.set(checking);
     const draft = this.draftSignal();
-    const generation = ++this.historyGeneration;
-    this.api.detail(id).subscribe({
+    this.historyGeneration++;
+    this.reportsSubscription?.unsubscribe();
+    this.patchHistory({ loadingMore: false });
+    this.patchReports({ loadingMore: false });
+    const action = uncertain.action;
+    this.checkSubscription = this.api.detail(id).pipe(
+      switchMap((detail) => typeof action === 'string' ? of(detail) : this.findReport(id, detail, action.reportId)),
+    ).subscribe({
       next: (detail) => {
-        if (id !== this.currentId || generation !== this.historyGeneration) {
+        if (this.uncertain() !== checking) {
           return;
         }
-        this.stateSignal.set({ kind: 'ready', complaint: detail.complaint, history: historyFrom(detail.history) });
+        const report = typeof action === 'string' ? undefined : detail.reports.entries.find((entry) => entry.id === action.reportId);
+        if (uncertain.alreadyResolved && report?.status === 'PENDING') {
+          this.uncertainSignal.set({ ...uncertain, checking: false, checkFailed: true });
+          return;
+        }
+        this.historyGeneration++;
+        this.applyDetail(detail);
         this.uncertainSignal.set(null);
-        this.feedbackSignal.set({ tone: 'info', text: describeCheck(uncertain.action, detail.complaint, draft) });
+        const text = typeof action === 'string'
+          ? describeCheck(action, detail.complaint, draft)
+          : describeReportCheck(report, uncertain.alreadyResolved);
+        this.feedbackSignal.set({ tone: 'info', text });
+        this.sync.changed$.next(id);
       },
       error: () => {
-        if (id === this.currentId) {
+        if (this.uncertain() === checking) {
           this.uncertainSignal.set({ ...uncertain, checking: false, checkFailed: true });
         }
       },
     });
   }
 
+  private findReport(id: string, detail: ManagedDetail, reportId: string): Observable<ManagedDetail> {
+    const visited = new Set<string>();
+    const done = (page: ReportsPage): boolean => !page.hasNextPage || page.entries.some((entry) => entry.id === reportId);
+    return of(detail.reports).pipe(
+      expand((page) => {
+        const cursor = page.endCursor;
+        if (done(page) || cursor === null) {
+          return EMPTY;
+        }
+        if (visited.has(cursor)) {
+          throw new Error('Repeated reports cursor');
+        }
+        visited.add(cursor);
+        return this.api.reportsAfter(id, cursor).pipe(map((next) => mergeReports(page, next)));
+      }),
+      filter(done),
+      take(1),
+      map((reports) => ({ ...detail, reports })),
+    );
+  }
+
   ngOnDestroy(): void {
     this.detailRequest++;
     this.historyGeneration++;
     this.detailSubscription?.unsubscribe();
+    this.reportsSubscription?.unsubscribe();
+    this.checkSubscription?.unsubscribe();
     this.inFlight.forEach((subscription) => subscription.unsubscribe());
     this.inFlight.clear();
     this.work.detach(this);
   }
+}
+
+function describeReportCheck(report: ComplaintReport | undefined, alreadyResolved = false): string {
+  if (report === undefined) {
+    return 'La denuncia ya no aparece en el detalle del reclamo.';
+  }
+  if (report.status === 'PENDING') {
+    return 'La denuncia sigue pendiente. Si el envío anterior sigue en curso en el servidor, podría reflejarse más tarde.';
+  }
+  const current = `Estado actual de la denuncia: ${REPORT_STATUS_LABELS[report.status]}.`;
+  return alreadyResolved
+    ? `La denuncia ya había sido resuelta. ${current}`
+    : `${current} No podemos saber si la resolvió el envío anterior u otra acción.`;
 }
 
 function describeCheck(action: ActionKind, complaint: ManagedComplaint, draft: StatusDraft | null): string {

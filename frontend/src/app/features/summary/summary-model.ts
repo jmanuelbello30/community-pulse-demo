@@ -2,6 +2,7 @@
 // presentation model derived from it.
 
 import { CategoryRef, ComplaintStatus } from '../../shared/model/complaint-types';
+import { RankedComplaint } from '../../shared/model/ranked-complaint';
 
 export interface ComplaintStatsResponse {
   readonly period: {
@@ -20,16 +21,6 @@ export interface ComplaintStatsResponse {
     readonly count: number;
   }[];
   readonly topComplaints: readonly RankedComplaint[];
-}
-
-export interface RankedComplaint {
-  readonly id: string;
-  readonly title: string;
-  readonly status: ComplaintStatus;
-  readonly anonymous: boolean;
-  readonly createdAt: string;
-  readonly affectedCount: number;
-  readonly category: CategoryRef;
 }
 
 // ---- Presentation model ----

@@ -20,12 +20,13 @@ describe('management URL query', () => {
   });
 
   it('reads filters and a forward cursor', () => {
-    const { query, ignored } = parse({ category: '3', status: 'in_review', visibility: 'hidden', after: 'abc_-1' });
+    const { query, ignored } = parse({ category: '3', status: 'in_review', visibility: 'hidden', reports: 'pending', after: 'abc_-1' });
     expect(ignored).toBe(false);
     expect(query).toEqual({
       category: '3',
       status: 'IN_REVIEW',
       visibility: 'hidden',
+      pendingReports: true,
       page: { kind: 'after', cursor: 'abc_-1' },
     });
   });
@@ -37,6 +38,8 @@ describe('management URL query', () => {
   it.each([
     [{ status: 'archived' }],
     [{ visibility: 'secret' }],
+    [{ reports: 'all' }],
+    [{ reports: ['pending', 'pending'] }],
     [{ category: 'abc' }],
     [{ category: '0' }],
     [{ category: '12abc' }],
@@ -52,9 +55,10 @@ describe('management URL query', () => {
   it('writes only what differs from the defaults', () => {
     const query: ListQuery = { ...DEFAULT_FILTERS, page: FIRST_PAGE };
     expect(toQueryParams(query)).toEqual({});
-    expect(toQueryParams({ ...query, status: 'RESOLVED', visibility: 'visible', page: { kind: 'after', cursor: 'c' } })).toEqual({
+    expect(toQueryParams({ ...query, status: 'RESOLVED', visibility: 'visible', pendingReports: true, page: { kind: 'after', cursor: 'c' } })).toEqual({
       status: 'resolved',
       visibility: 'visible',
+      reports: 'pending',
       after: 'c',
     });
   });
@@ -69,12 +73,15 @@ describe('management URL query', () => {
   });
 
   it('decides whether a complaint still belongs in a list', () => {
-    const complaint = { category: { id: '1' }, status: 'NEW' as const, hidden: false };
+    const complaint = { category: { id: '1' }, status: 'NEW' as const, hidden: false, hasPendingReports: false };
     expect(matchesFilters(complaint, DEFAULT_FILTERS)).toBe(true);
     expect(matchesFilters(complaint, { ...DEFAULT_FILTERS, status: 'RESOLVED' })).toBe(false);
     expect(matchesFilters(complaint, { ...DEFAULT_FILTERS, visibility: 'hidden' })).toBe(false);
     expect(matchesFilters({ ...complaint, hidden: true }, { ...DEFAULT_FILTERS, visibility: 'visible' })).toBe(false);
     expect(matchesFilters(complaint, { ...DEFAULT_FILTERS, category: '2' })).toBe(false);
+    const pending = { ...DEFAULT_FILTERS, pendingReports: true };
+    expect(matchesFilters(complaint, pending)).toBe(false);
+    expect(matchesFilters({ ...complaint, hasPendingReports: true }, pending)).toBe(true);
   });
 });
 

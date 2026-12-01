@@ -1,41 +1,43 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { Component, input, output, signal } from '@angular/core';
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
+import { SessionService } from '../../core/auth/session.service';
 import {
   expectOperation,
   pending,
   replyData,
+  replyError,
   replyNetworkFailure,
   variablesOf,
 } from '../../../testing/graphql-testing';
+import { SessionIdentity } from '../../core/auth/session-identity';
 import { GraphqlOperationError } from '../../core/graphql/errors';
-import { ResidentComplaintDetail } from './resident-detail';
+import { ResidentCard, ResidentDetail } from './resident-api';
+import { ResidentPublicationToast } from './resident-publication-toast';
 import { ResidentPublishPage } from './resident-publish';
 import { ResidentSanction } from './resident-sanction';
 
-@Component({ selector: 'cp-resident-complaint-detail', template: `<p>Reclamo {{ id() }}</p>` })
-class ReviewDetailStub {
-  readonly id = input.required<string>();
-  readonly busyChange = output<boolean>();
-}
-
 const WATER = { id: '1', name: 'Agua', slug: 'agua' };
 const NOISE = { id: '2', name: 'Ruidos', slug: 'ruidos' };
-const MATCH = {
+const MATCH: ResidentCard = {
   id: '24',
   title: 'Filtración en el pasillo',
   description: 'Hay agua cerca de la salida.',
   status: 'IN_REVIEW',
   anonymous: true,
   supportsCount: 4,
+  viewerHasSupported: false,
+  hasPendingReports: false,
+  viewerHasReported: false,
+  viewerIsAuthor: false,
   createdAt: '2026-11-20T12:00:00-03:00',
   category: WATER,
   author: null,
 };
 
-function similarData(nodes: readonly (typeof MATCH)[], cursor: string | null = null): object {
+function similarData(nodes: readonly ResidentCard[], cursor: string | null = null): object {
   return {
     similarComplaints: {
       nodes,
@@ -66,11 +68,10 @@ describe('resident publication page', () => {
         provideRouter([]),
         provideHttpClient(),
         provideHttpClientTesting(),
+        ResidentPublicationToast,
+        { provide: SessionService, useValue: { user: signal({ role: 'resident' }) } },
         { provide: ResidentSanction, useValue: { blocked, observeError } },
       ],
-    }).overrideComponent(ResidentPublishPage, {
-      remove: { imports: [ResidentComplaintDetail] },
-      add: { imports: [ReviewDetailStub] },
     });
     http = TestBed.inject(HttpTestingController);
     fixture = TestBed.createComponent(ResidentPublishPage);
@@ -112,23 +113,48 @@ describe('resident publication page', () => {
     fixture.detectChanges();
   }
 
-  function returnMatch(): void {
+  function returnMatch(
+    nodes: readonly ResidentCard[] = [MATCH],
+    cursor: string | null = null,
+  ): void {
     vi.advanceTimersByTime(350);
     replyData(expectOperation(http, 'SuggestedCategory'), { suggestedCategory: WATER });
-    replyData(expectOperation(http, 'SimilarComplaints'), similarData([MATCH]));
+    const request = expectOperation(http, 'SimilarComplaints');
+    expect(request.request.body).toMatchObject({ query: expect.not.stringMatching(/\bviewerHasPendingReport\b/) });
+    replyData(request, similarData(nodes, cursor));
     fixture.detectChanges();
+  }
+
+  function openReview(complaint: ResidentDetail = { ...MATCH, viewerHasPendingReport: false }): HTMLButtonElement {
+    const opener = element<HTMLButtonElement>('.match button');
+    opener.click();
+    fixture.detectChanges();
+    const request = expectOperation(http, 'ResidentComplaintDetail');
+    expect(variablesOf(request)).toEqual({ id: complaint.id });
+    replyData(request, { complaint });
+    fixture.detectChanges();
+    return opener;
+  }
+
+  function closeReview(): void {
+    element('[data-autofocus]').click();
+    fixture.detectChanges();
+  }
+
+  function startSupport() {
+    element('[role="dialog"] .primary').click();
+    fixture.detectChanges();
+    return expectOperation(http, 'SupportComplaint');
   }
 
   it('keeps the whole draft and restores focus when closing a review', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     fillDraft();
     returnMatch();
-    const review = element<HTMLButtonElement>('button[aria-label^="Revisar para apoyar"]');
-    review.click();
-    fixture.detectChanges();
+    const review = openReview();
     await fixture.whenStable();
 
-    expect(element('[role="dialog"]').textContent).toContain(`Reclamo ${MATCH.id}`);
+    expect(element('[role="dialog"]').textContent).toContain(MATCH.title);
     expect(element('.page').hasAttribute('inert')).toBe(true);
     expect(document.activeElement).toBe(element('[data-autofocus]'));
     document.activeElement?.dispatchEvent(
@@ -146,6 +172,196 @@ describe('resident publication page', () => {
     );
     expect(element<HTMLSelectElement>('#publish-category').value).toBe(NOISE.id);
     expect(element<HTMLInputElement>('input[type="checkbox"]').checked).toBe(true);
+  });
+
+  it('offers read-only review for an anonymous own match, without changing the draft', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const own = { ...MATCH, viewerIsAuthor: true };
+    fillDraft();
+    returnMatch([own, { ...MATCH, id: '25' }]);
+    expect(element('.match .support-status').textContent?.trim()).toBe('Tu reclamo');
+    expect(element('.match button').textContent?.trim()).toBe('Ver detalle');
+    expect(root.querySelectorAll('.match button')[1]?.textContent?.trim()).toBe('Revisar para apoyar');
+    openReview({ ...own, viewerHasPendingReport: false });
+    expect(element('[role="dialog"]').textContent).toContain('Detalle del reclamo');
+    expect(root.querySelector('[role="dialog"] .primary')).toBeNull();
+    expect(root.querySelector('[role="dialog"] .report button')).toBeNull();
+    closeReview();
+    expect(element<HTMLInputElement>('#publish-title').value).toBe('  Agua en el pasillo  ');
+    expect(element<HTMLSelectElement>('#publish-category').value).toBe(NOISE.id);
+    expect(element<HTMLInputElement>('input[type="checkbox"]').checked).toBe(true);
+    http.expectNone('/graphql');
+  });
+
+  it('updates the similar card when Rails rejects a self-support attempt', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fillDraft();
+    returnMatch();
+    openReview();
+    replyError(startSupport(), 'OWN_COMPLAINT');
+    fixture.detectChanges();
+    expect(root.querySelector('[role="dialog"] .primary')).toBeNull();
+    closeReview();
+    expect(element('.match .support-status').textContent?.trim()).toBe('Tu reclamo');
+    expect(element('.match button').textContent?.trim()).toBe('Ver detalle');
+    http.expectNone('/graphql');
+  });
+
+  it('patches only the supported match, preserves the draft and opener, and ignores duplicate stale results', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const other = { ...MATCH, id: '25', title: 'Otra filtración', supportsCount: 2 };
+    fillDraft();
+    returnMatch([MATCH, other], 'next');
+    element('button.more').click();
+    const stalePage = expectOperation(http, 'SimilarComplaints');
+    const opener = openReview();
+    const support = startSupport();
+    closeReview();
+    expect(root.querySelector('[role="dialog"]')).not.toBeNull();
+    replyData(support, {
+      supportComplaint: { complaint: { id: MATCH.id, supportsCount: 7, viewerHasSupported: true } },
+    });
+    fixture.detectChanges();
+    expect(element('[role="dialog"] [role="status"]').textContent).toContain('Apoyo registrado');
+    replyData(stalePage, similarData([MATCH, other]));
+    closeReview();
+    expect(element('.match cp-supports-chip').textContent).toContain('7 apoyos');
+    expect(element('.match .supported').textContent?.trim()).toBe('Ya apoyaste');
+    expect(root.querySelectorAll('.match .supported')).toHaveLength(1);
+    expect(root.querySelectorAll('.match button')).toHaveLength(2);
+    expect(opener.textContent).toContain('Ver detalle');
+    expect(document.activeElement).toBe(opener);
+    expect(element<HTMLInputElement>('#publish-title').value).toBe('  Agua en el pasillo  ');
+    expect(root.textContent).not.toContain('Apoyo registrado');
+    http.expectNone('/graphql');
+  });
+
+  it('reports inline, patches only the matching badge, and restores focus without changing the draft', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fillDraft();
+    const other = { ...MATCH, id: '25', title: 'Otra filtración', supportsCount: 2 };
+    returnMatch([MATCH, other]);
+    const opener = openReview({ ...MATCH, supportsCount: 91, viewerHasSupported: true, viewerHasPendingReport: false });
+    element('[role="dialog"] .report button').click();
+    fixture.detectChanges();
+    expect(root.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    const reason = element<HTMLSelectElement>('[role="dialog"] .report select');
+    reason.value = 'MISUSE';
+    reason.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    element('[role="dialog"] .report button[type="submit"]').click();
+    fixture.detectChanges();
+    const request = expectOperation(http, 'ReportComplaint');
+    expect(variablesOf(request)).toEqual({ complaintId: MATCH.id, reason: 'MISUSE' });
+    closeReview();
+    expect(root.querySelector('[role="dialog"]')).not.toBeNull();
+    replyData(request, { reportComplaint: { complaint: {
+      id: MATCH.id, hasPendingReports: true, viewerHasReported: true, viewerHasPendingReport: true,
+    } } });
+    fixture.detectChanges();
+    expect(element('[role="dialog"]').textContent).toContain('Denuncia enviada');
+    closeReview();
+    expect(document.activeElement).toBe(opener);
+    expect(root.querySelectorAll('.match .report-badge')).toHaveLength(1);
+    expect(element('.match .report-badge').closest('.match')?.textContent).toContain(MATCH.title);
+    expect(element('.match .support-status').textContent?.trim()).toBe('Sin apoyar');
+    expect(element('.match cp-supports-chip').textContent).toContain(`${MATCH.supportsCount} apoyos`);
+    expect(element<HTMLInputElement>('#publish-title').value).toBe('  Agua en el pasillo  ');
+    expect(element<HTMLTextAreaElement>('#publish-description').value).toBe('  Se observa una filtración desde ayer.  ');
+    expect(element<HTMLSelectElement>('#publish-category').value).toBe(NOISE.id);
+    expect(element<HTMLInputElement>('input[type="checkbox"]').checked).toBe(true);
+    expect(root.textContent).not.toContain('Denuncia enviada');
+    http.expectNone('/graphql');
+  });
+
+  it('lets a resident recheck a pending report without leaving the review or sending a support', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fillDraft();
+    const card = { ...MATCH, hasPendingReports: true, viewerHasReported: true };
+    returnMatch([card]);
+    const opener = openReview({ ...card, viewerHasPendingReport: true });
+    const dialog = element('[role="dialog"]');
+    const action = element<HTMLButtonElement>('[role="dialog"] .support .primary');
+    const warning = 'Podrás apoyar este reclamo cuando se resuelva tu denuncia';
+    expect(action.disabled).toBe(true);
+    expect(dialog.textContent).toContain(warning);
+    expect(dialog.textContent).not.toContain('Puedes apoyar este reclamo.');
+    element('[role="dialog"] .support .check').click();
+    fixture.detectChanges();
+    replyData(expectOperation(http, 'ResidentComplaintDetail'), {
+      complaint: { ...card, viewerHasPendingReport: false },
+    });
+    fixture.detectChanges();
+    expect(element('[role="dialog"]')).toBe(dialog);
+    expect(action.disabled).toBe(false);
+    expect(dialog.textContent).not.toContain(warning);
+    expect(dialog.textContent).toContain('Puedes apoyar este reclamo.');
+    closeReview();
+    expect(document.activeElement).toBe(opener);
+    expect(element<HTMLInputElement>('#publish-title').value).toBe('  Agua en el pasillo  ');
+    expect(root.textContent).not.toContain(warning);
+    http.expectNone('/graphql');
+  });
+
+  it('patches the server count on a negative explicit check without announcing success', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fillDraft();
+    returnMatch();
+    openReview();
+    replyNetworkFailure(startSupport());
+    fixture.detectChanges();
+    element('[role="dialog"] .check').click();
+    replyData(expectOperation(http, 'ResidentComplaintDetail'), {
+      complaint: { ...MATCH, supportsCount: 8, viewerHasPendingReport: false },
+    });
+    fixture.detectChanges();
+    expect(root.textContent).not.toContain('Apoyo registrado');
+    closeReview();
+    expect(element('.match cp-supports-chip').textContent).toContain('8 apoyos');
+    expect(element('.match .support-status').textContent?.trim()).toBe('Sin apoyar');
+    http.expectNone('/graphql');
+  });
+
+  it('refreshes unresolved support on close without replaying the mutation or moving focus', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fillDraft();
+    returnMatch();
+    const opener = openReview();
+    replyNetworkFailure(startSupport());
+    fixture.detectChanges();
+    closeReview();
+    expect(document.activeElement).toBe(opener);
+    const refresh = expectOperation(http, 'ResidentComplaintDetail');
+    expect(variablesOf(refresh)).toEqual({ id: MATCH.id });
+    replyData(refresh, { complaint: { ...MATCH, supportsCount: 9, viewerHasSupported: true, viewerHasPendingReport: false } });
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(opener);
+    expect(element('.match cp-supports-chip').textContent).toContain('9 apoyos');
+    expect(element('.match .supported').textContent?.trim()).toBe('Ya apoyaste');
+    expect(root.textContent).not.toContain('Apoyo registrado');
+    http.expectNone('/graphql');
+  });
+
+  it('cancels an older close refresh when a reopened dialog confirms support', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fillDraft();
+    returnMatch();
+    openReview();
+    replyNetworkFailure(startSupport());
+    fixture.detectChanges();
+    closeReview();
+    const staleRefresh = expectOperation(http, 'ResidentComplaintDetail');
+    openReview();
+    replyData(startSupport(), {
+      supportComplaint: {
+        complaint: { id: MATCH.id, supportsCount: 10, viewerHasSupported: true },
+      },
+    });
+    fixture.detectChanges();
+    closeReview();
+    expect(staleRefresh.cancelled).toBe(true);
+    expect(element('.match cp-supports-chip').textContent).toContain('10 apoyos');
+    http.expectNone('/graphql');
   });
 
   it('invalidates displayed results immediately and cancels in-flight lookups and pagination', () => {
@@ -205,9 +421,10 @@ describe('resident publication page', () => {
     submit();
     expect(pending(http, 'CreateComplaint')).toHaveLength(0);
     replyData(request, {
-      createComplaint: { complaint: { id: '35', supportsCount: 1, viewerHasSupported: true } },
+      createComplaint: { complaint: { id: '35' } },
     });
     expect(navigate).toHaveBeenCalledWith(['/residente/reclamos', '35']);
+    expect(TestBed.inject(ResidentPublicationToast).visible()).toHaveLength(0);
   });
 
   it('maps field errors and activates a sanction from structured moderation metadata', () => {
@@ -232,6 +449,8 @@ describe('resident publication page', () => {
     expect(element('#publish-description').getAttribute('aria-invalid')).toBeNull();
     expect(root.textContent).toContain('hora de Santiago');
     expect(element<HTMLButtonElement>('button[type="submit"]').disabled).toBe(true);
+    expect(TestBed.inject(ResidentPublicationToast).visible()).toHaveLength(0);
+    expect(element<HTMLTextAreaElement>('#publish-description').value).toContain('filtración');
     type('#publish-title', 'Problema con el agua');
     fixture.detectChanges();
     expect(element('#publish-title').getAttribute('aria-invalid')).toBeNull();
@@ -298,7 +517,34 @@ describe('resident publication page', () => {
     expect(element('#publish-error').textContent).toContain('No pudimos confirmar');
     expect(element('#publish-error a').getAttribute('href')).toBe('/residente/reclamos');
     expect(element<HTMLInputElement>('#publish-title').value).toContain('Agua en el pasillo');
+    expect(TestBed.inject(ResidentPublicationToast).visible()).toHaveLength(0);
     submit();
     expect(pending(http, 'CreateComplaint')).toHaveLength(0);
+  });
+
+  it('does not announce or navigate for a malformed create response', () => {
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate');
+    fillDraft();
+    submit();
+    replyData(expectOperation(http, 'CreateComplaint'), { createComplaint: { complaint: { id: '' } } });
+    fixture.detectChanges();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(TestBed.inject(ResidentPublicationToast).visible()).toHaveLength(0);
+    expect(element('#publish-error').textContent).toContain('No pudimos confirmar');
+    expect(element<HTMLSelectElement>('#publish-category').value).toBe(NOISE.id);
+  });
+
+  it('ignores a successful create response from an old session', () => {
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate');
+    fillDraft();
+    submit();
+    const request = expectOperation(http, 'CreateComplaint');
+    TestBed.inject(SessionIdentity).establish('new-resident-test');
+    replyData(request, { createComplaint: { complaint: { id: '35' } } });
+    fixture.detectChanges();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(TestBed.inject(ResidentPublicationToast).visible()).toHaveLength(0);
+    expect(root.querySelector('#publish-error')).toBeNull();
+    TestBed.inject(SessionIdentity).clear();
   });
 });

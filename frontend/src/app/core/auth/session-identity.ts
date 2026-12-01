@@ -1,4 +1,4 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 import { TokenStore } from './token-store';
 
@@ -17,29 +17,31 @@ export interface IdentitySnapshot {
 export class SessionIdentity {
   private readonly store = inject(TokenStore);
   private token: string | null = this.store.read();
-  private currentEpoch = 0;
+  private readonly currentEpoch = signal(0);
 
   /** Emits when the server rejected the current session (UNAUTHENTICATED). */
   readonly expired$ = new Subject<void>();
 
   get epoch(): number {
-    return this.currentEpoch;
+    return this.currentEpoch();
   }
 
   snapshot(): IdentitySnapshot {
-    return { token: this.token, epoch: this.currentEpoch };
+    return { token: this.token, epoch: this.epoch };
   }
 
   establish(token: string): number {
     this.token = token;
     this.store.write(token);
-    return ++this.currentEpoch;
+    this.currentEpoch.update((epoch) => epoch + 1);
+    return this.epoch;
   }
 
   clear(): number {
     this.token = null;
     this.store.clear();
-    return ++this.currentEpoch;
+    this.currentEpoch.update((epoch) => epoch + 1);
+    return this.epoch;
   }
 
   /**
@@ -47,7 +49,7 @@ export class SessionIdentity {
    * that belongs to session A can therefore never close session B.
    */
   expire(epochAtRequest: number): boolean {
-    if (epochAtRequest !== this.currentEpoch || this.token === null) {
+    if (epochAtRequest !== this.epoch || this.token === null) {
       return false;
     }
     this.clear();

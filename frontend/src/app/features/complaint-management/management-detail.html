@@ -63,6 +63,9 @@
         @if (complaint.anonymous) {
           <span class="anon"><cp-icon name="eye-off" /> Publicación anónima</span>
         }
+        @if (complaint.hasPendingReports) {
+          <span class="anon report-flag"><cp-icon name="alert" /> Denuncia pendiente</span>
+        }
         <cp-supports-chip class="supports" [count]="complaint.supportsCount" />
       </div>
       <h2 #heading tabindex="-1" class="title">{{ complaint.title }}</h2>
@@ -96,7 +99,7 @@
     <div class="live" role="status" aria-live="polite">
       @if (store.feedback(); as feedback) {
         @if (feedback.tone !== 'error') {
-          <p class="feedback" [class.success]="feedback.tone === 'success'">
+          <p #feedbackMessage tabindex="-1" class="feedback" [class.success]="feedback.tone === 'success'">
             <cp-icon name="check-circle" /> {{ feedback.text }}
           </p>
         }
@@ -117,11 +120,17 @@
 
     @if (store.uncertain(); as uncertain) {
       <section class="uncertain" aria-labelledby="uncertain-title">
-        <h3 id="uncertain-title"><cp-icon name="alert" /> No pudimos confirmar el resultado</h3>
-        <p>
-          La conexión falló mientras se enviaba la acción, así que no sabemos si el servidor la aplicó. No se reintentará
-          sola. Comprueba el estado actual del reclamo antes de volver a enviar; lo que escribiste se conserva.
-        </p>
+        <h3 #checkHeading tabindex="-1" id="uncertain-title">
+          <cp-icon name="alert" /> {{ uncertain.alreadyResolved ? 'La denuncia ya fue resuelta' : 'No pudimos confirmar el resultado' }}
+        </h3>
+        @if (uncertain.alreadyResolved) {
+          <p>Comprueba el estado actual para ver cómo quedó la denuncia y el reclamo.</p>
+        } @else {
+          <p>
+            No sabemos si el servidor aplicó la acción. No se reintentará sola. Comprueba el estado actual antes de volver
+            a enviar; lo que escribiste se conserva.
+          </p>
+        }
         @if (uncertain.checkFailed) {
           <p class="error-text" role="alert">No se pudo comprobar el estado. Inténtalo de nuevo.</p>
         }
@@ -130,6 +139,69 @@
         </button>
       </section>
     }
+
+    <section class="block" aria-labelledby="reports-title">
+      <h3 #reportsHeading id="reports-title" tabindex="-1" class="block-title">Denuncias</h3>
+      @if (state.reports.entries.length === 0) {
+        <p class="muted">Aún no hay denuncias registradas.</p>
+      } @else {
+        <ol class="reports">
+          @for (report of state.reports.entries; track report.id) {
+            <li [attr.aria-labelledby]="'report-title-' + $index">
+              <h4 [id]="'report-title-' + $index">Denuncia {{ $index + 1 }}: {{ reportReasonLabels[report.reason] }}</h4>
+              <p>Estado: <strong>{{ reportStatusLabels[report.status] }}</strong></p>
+              <p class="muted">Recibida el <time [attr.datetime]="report.createdAt">{{ dateTime(report.createdAt) }}</time></p>
+              @if (report.resolvedAt; as resolvedAt) {
+                <p class="muted">Resuelta el <time [attr.datetime]="resolvedAt">{{ dateTime(resolvedAt) }}</time></p>
+              }
+              @if (report.status === 'PENDING') {
+                <div class="report-actions">
+                  <button #dismissReport type="button" class="secondary" [disabled]="store.blocked()"
+                    [attr.aria-label]="'Descartar denuncia ' + ($index + 1)"
+                    (click)="openReportConfirmation(report.id, 'DISMISS', dismissReport)">Descartar</button>
+                  <button #upholdReport type="button" class="secondary" [disabled]="store.blocked()"
+                    [attr.aria-label]="'Confirmar y ocultar por denuncia ' + ($index + 1)"
+                    (click)="openReportConfirmation(report.id, 'UPHOLD_AND_HIDE', upholdReport)">Confirmar y ocultar</button>
+                </div>
+                @if (store.reportConfirmation(); as confirmation) {
+                  @if (confirmation.reportId === report.id) {
+                    @let dismiss = confirmation.decision === 'DISMISS';
+                    <section class="uncertain" aria-labelledby="report-confirm-title" (keydown.escape)="cancelReportConfirmation()">
+                      <h4 id="report-confirm-title">
+                        {{ dismiss ? '¿Descartar denuncia ' : '¿Confirmar y ocultar por denuncia ' }}{{ $index + 1 }}?
+                      </h4>
+                      <p>
+                        @if (dismiss) {
+                          Se resolverá esta denuncia sin cambiar la visibilidad del reclamo.
+                        } @else if (complaint.hiding === null) {
+                          El reclamo dejará de aparecer en las consultas públicas. Seguirá disponible en Gestión.
+                        } @else {
+                          El reclamo seguirá oculto. Se conservarán el motivo y la fecha originales.
+                        }
+                        Las demás denuncias no cambiarán.
+                      </p>
+                      <div class="report-actions">
+                        <button #reportCancel type="button" class="secondary" aria-describedby="report-confirm-title"
+                          (click)="cancelReportConfirmation()">Cancelar</button>
+                        <button type="button" class="primary" [class.danger-fill]="!dismiss" [disabled]="store.blocked()"
+                          (click)="submitReport()">{{ dismiss ? 'Sí, descartar denuncia' : 'Sí, confirmar y ocultar' }}</button>
+                      </div>
+                    </section>
+                  }
+                }
+              }
+            </li>
+          }
+        </ol>
+      }
+      @if (state.reports.hasNextPage) {
+        <button type="button" class="secondary" [disabled]="state.reports.loadingMore || store.blocked()"
+          (click)="store.loadMoreReports()">{{ state.reports.loadingMore ? 'Cargando…' : 'Cargar más denuncias' }}</button>
+      }
+      @if (state.reports.loadFailed) {
+        <p class="error-text" role="alert">No pudimos cargar más denuncias. Lo ya cargado se conserva; inténtalo de nuevo.</p>
+      }
+    </section>
 
     @if (draft !== null) {
       <section class="block" aria-labelledby="status-title">
@@ -193,7 +265,7 @@
       @if (history.stale) {
         <p class="notice" role="status">
           No pudimos actualizar el historial: podría faltar el cambio más reciente.
-          <button type="button" class="link" (click)="store.refreshHistory()">Reintentar</button>
+          <button type="button" class="link" [disabled]="store.blocked()" (click)="store.refreshHistory()">Reintentar</button>
         </p>
       }
       @if (store.historyNotice(); as notice) {

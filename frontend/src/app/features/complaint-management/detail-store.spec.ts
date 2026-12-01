@@ -1,8 +1,10 @@
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, TestRequest, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { throwError } from 'rxjs';
 import { SessionIdentity } from '../../core/auth/session-identity';
 import { authInterceptor } from '../../core/graphql/auth.interceptor';
+import { GraphqlOperationError } from '../../core/graphql/errors';
 import {
   expectOperation,
   pending,
@@ -17,10 +19,14 @@ import {
   hidePayload,
   hiddenFields,
   historyData,
+  reportNode,
+  reportPage,
+  resolvePayload,
   restorePayload,
   statusPayload,
-} from '../../../testing/management-fixtures';
+} from './management-test-fixtures';
 import { DetailState, ManagementDetailStore } from './detail-store';
+import { ManagementApi } from './management-api';
 import { ManagementSync } from './management-sync';
 import { UnsavedWork } from './unsaved-work';
 
@@ -407,6 +413,117 @@ describe('ManagementDetailStore', () => {
       expect(ready().complaint.hiding).toBeNull();
       expect(store.dialog()).toBeNull();
       expect(store.feedback()?.text).toContain('disponible para los residentes');
+      expect(sync).toEqual(['12']);
+    });
+  });
+
+  describe('resolving reports', () => {
+    function openReports(): void {
+      open({ hasPendingReports: true, reports: reportPage([reportNode('30'), reportNode('31')], 'r2') });
+    }
+
+    function resolve(reportId: string, decision: 'DISMISS' | 'UPHOLD_AND_HIDE'): TestRequest {
+      expect(store.openReportConfirmation(reportId, decision)).toBe(true);
+      store.resolveReport();
+      return expectOperation(http, 'ResolveComplaintReport');
+    }
+
+    it('upholds one report, uses the server visibility and pending flag, and keeps independent state', () => {
+      openReports();
+      store.setStatus('IN_REVIEW');
+      store.setNote('mi nota');
+      store.resolveReport();
+      expect(pending(http, 'ResolveComplaintReport')).toHaveLength(0);
+      const request = resolve('31', 'UPHOLD_AND_HIDE');
+      store.saveStatus();
+      store.resolveReport();
+      expect(pending(http, 'UpdateComplaintStatus')).toHaveLength(0);
+      expect(pending(http, 'ResolveComplaintReport')).toHaveLength(0);
+      expect(ready().complaint.hiding).toBeNull();
+      replyData(request, resolvePayload(
+        { hasPendingReports: true, ...hiddenFields({ hiddenReason: 'Motivo original' }) },
+        reportNode('31', { status: 'UPHELD', resolvedAt: '2026-11-16T10:00:00-03:00' }),
+      ));
+      expect(ready().reports.entries.map(({ status }) => status)).toEqual(['PENDING', 'UPHELD']);
+      expect(ready().reports.endCursor).toBe('r2');
+      expect(ready().complaint.hiding?.reason).toBe('Motivo original');
+      expect(ready().complaint.hasPendingReports).toBe(true);
+      expect(store.draft()).toEqual({ status: 'IN_REVIEW', note: 'mi nota' });
+      expect(store.openReportConfirmation('31', 'DISMISS')).toBe(false);
+      expect(sync).toEqual(['12']);
+    });
+
+    it('checks the specific report on a later page after a failed write, without retrying the mutation', () => {
+      openReports();
+      store.loadMoreReports();
+      store.loadMoreReports();
+      const more = expectOperation(http, 'AdminComplaintReports');
+      expect(variablesOf(more)).toEqual({ id: '12', first: 10, after: 'r2' });
+      expect(pending(http, 'AdminComplaintReports')).toHaveLength(0);
+      replyData(more, { adminComplaint: { reports: reportPage([reportNode('31'), reportNode('32')]) } });
+      expect(ready().reports.entries.map(({ id }) => id)).toEqual(['30', '31', '32']);
+      const request = resolve('32', 'DISMISS');
+      request.flush('upstream error', { status: 503, statusText: 'Service Unavailable' });
+      expect(store.openReportConfirmation('31', 'DISMISS')).toBe(false);
+      expect(pending(http, 'AdminComplaintDetail')).toHaveLength(0);
+      store.checkCurrentState();
+      const freshDetail = { hasPendingReports: true, reports: reportPage([reportNode('30'), reportNode('31')], 'fresh') };
+      replyData(expectOperation(http, 'AdminComplaintDetail'), detailData(freshDetail));
+      replyNetworkFailure(expectOperation(http, 'AdminComplaintReports'));
+      expect(store.uncertain()?.checkFailed).toBe(true);
+      expect(store.blocked()).toBe(true);
+      store.checkCurrentState();
+      replyData(expectOperation(http, 'AdminComplaintDetail'), detailData(freshDetail));
+      const next = expectOperation(http, 'AdminComplaintReports');
+      expect(variablesOf(next)['after']).toBe('fresh');
+      replyData(next, { adminComplaint: { reports: reportPage([reportNode('32', { status: 'DISMISSED' })]) } });
+      expect(store.feedback()?.text).toContain('Estado actual de la denuncia: Descartada');
+      expect(store.blocked()).toBe(false);
+      expect(ready().reports.entries.map(({ status }) => status)).toEqual(['PENDING', 'PENDING', 'DISMISSED']);
+      expect(sync).toEqual(['12']);
+      expect(pending(http, 'ResolveComplaintReport')).toHaveLength(0);
+    });
+
+    it('does not overwrite newer report and visibility fields with an overlapping history refresh', () => {
+      openReports();
+      store.refreshHistory();
+      const refresh = expectOperation(http, 'AdminComplaintDetail');
+      const resolution = resolve('30', 'UPHOLD_AND_HIDE');
+      replyData(resolution, resolvePayload({ hasPendingReports: true, ...hiddenFields() }, reportNode('30', { status: 'UPHELD' })));
+      replyData(refresh, detailData({ hasPendingReports: true, reports: reportPage([reportNode('30')]) }, [changeNode('1')]));
+      expect(ready().complaint.hiding).not.toBeNull();
+      expect(ready().reports.entries[0]?.status).toBe('UPHELD');
+      expect(ready().history.entries).toHaveLength(1);
+    });
+
+    it('refreshes detail and list on an already resolved conflict without attempting a second write', () => {
+      openReports();
+      // Exercise the store with the normalized error supplied by the shared GraphQL client.
+      const conflict = new GraphqlOperationError('REPORT_ALREADY_RESOLVED', 'irrelevant');
+      const mutation = vi.spyOn(TestBed.inject(ManagementApi), 'resolveReport').mockReturnValueOnce(throwError(() => conflict));
+      expect(store.openReportConfirmation('30', 'UPHOLD_AND_HIDE')).toBe(true);
+      store.resolveReport();
+      expect(store.uncertain()?.alreadyResolved).toBe(true);
+      expect(store.blocked()).toBe(true);
+      replyData(expectOperation(http, 'AdminComplaintDetail'), detailData({
+        hasPendingReports: true,
+        reports: reportPage([reportNode('30', { status: 'DISMISSED' }), reportNode('31')]),
+      }));
+      expect(store.feedback()?.text).toContain('La denuncia ya había sido resuelta. Estado actual de la denuncia: Descartada.');
+      expect(ready().complaint.hiding).toBeNull();
+      expect(store.openReportConfirmation('30', 'UPHOLD_AND_HIDE')).toBe(false);
+      expect(sync).toEqual(['12']);
+      expect(mutation).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes the list but does not attach a late resolution to another complaint', () => {
+      openReports();
+      const request = resolve('30', 'DISMISS');
+      open({ id: '13', reports: reportPage([reportNode('40')]) });
+      replyData(request, resolvePayload({ hasPendingReports: true }, reportNode('30', { status: 'DISMISSED' })));
+      expect(ready().complaint.id).toBe('13');
+      expect(ready().reports.entries.map(({ id }) => id)).toEqual(['40']);
+      expect(store.feedback()).toBeNull();
       expect(sync).toEqual(['12']);
     });
   });

@@ -10,6 +10,7 @@ export interface ListFilters {
   readonly category: string | null;
   readonly status: ComplaintStatus | null;
   readonly visibility: Visibility;
+  readonly pendingReports: boolean;
 }
 
 export type PageRequest =
@@ -21,7 +22,7 @@ export interface ListQuery extends ListFilters {
   readonly page: PageRequest;
 }
 
-export const DEFAULT_FILTERS: ListFilters = { category: null, status: null, visibility: 'all' };
+export const DEFAULT_FILTERS: ListFilters = { category: null, status: null, visibility: 'all', pendingReports: false };
 export const FIRST_PAGE: PageRequest = { kind: 'first' };
 
 const STATUS_PARAMS: Readonly<Record<ComplaintStatus, string>> = {
@@ -76,6 +77,9 @@ export function parseListQuery(params: ParamMap): ParsedQuery {
   const rawVisibility = single('visibility');
   const visibility = VISIBILITIES.find((candidate) => candidate === rawVisibility) ?? DEFAULT_FILTERS.visibility;
   ignored ||= rawVisibility !== null && !VISIBILITIES.some((candidate) => candidate === rawVisibility);
+  const rawReports = single('reports');
+  const pendingReports = rawReports === 'pending';
+  ignored ||= rawReports !== null && !pendingReports;
 
   const after = single('after');
   const before = single('before');
@@ -96,7 +100,7 @@ export function parseListQuery(params: ParamMap): ParsedQuery {
     }
   }
 
-  return { query: { category, status, visibility, page }, ignored };
+  return { query: { category, status, visibility, pendingReports, page }, ignored };
 }
 
 /** URL parameters for a query; defaults are omitted. */
@@ -110,6 +114,9 @@ export function toQueryParams(query: ListQuery): Params {
   }
   if (query.visibility !== DEFAULT_FILTERS.visibility) {
     params['visibility'] = query.visibility;
+  }
+  if (query.pendingReports) {
+    params['reports'] = 'pending';
   }
   if (query.page.kind === 'after') {
     params['after'] = query.page.cursor;
@@ -128,7 +135,8 @@ export function samePage(a: PageRequest, b: PageRequest): boolean {
 
 export function sameQuery(a: ListQuery, b: ListQuery): boolean {
   return (
-    a.category === b.category && a.status === b.status && a.visibility === b.visibility && samePage(a.page, b.page)
+    a.category === b.category && a.status === b.status && a.visibility === b.visibility &&
+    a.pendingReports === b.pendingReports && samePage(a.page, b.page)
   );
 }
 
@@ -136,7 +144,7 @@ export function hasActiveFilters(filters: ListFilters): boolean {
   return (
     filters.category !== DEFAULT_FILTERS.category ||
     filters.status !== DEFAULT_FILTERS.status ||
-    filters.visibility !== DEFAULT_FILTERS.visibility
+    filters.visibility !== DEFAULT_FILTERS.visibility || filters.pendingReports
   );
 }
 
@@ -144,6 +152,7 @@ export interface FilterTarget {
   readonly category: { readonly id: string };
   readonly status: ComplaintStatus;
   readonly hidden: boolean;
+  readonly hasPendingReports: boolean;
 }
 
 /** Whether a complaint belongs in a list with these filters. */
@@ -151,6 +160,7 @@ export function matchesFilters(complaint: FilterTarget, filters: ListFilters): b
   return (
     (filters.category === null || filters.category === complaint.category.id) &&
     (filters.status === null || filters.status === complaint.status) &&
-    (filters.visibility === 'all' || (filters.visibility === 'hidden') === complaint.hidden)
+    (filters.visibility === 'all' || (filters.visibility === 'hidden') === complaint.hidden) &&
+    (!filters.pendingReports || complaint.hasPendingReports)
   );
 }

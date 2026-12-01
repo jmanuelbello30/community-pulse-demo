@@ -24,6 +24,7 @@ import { ListQuery } from './management-query';
 
 export const LIST_PAGE_SIZE = 20;
 export const HISTORY_PAGE_SIZE = 10;
+export const REPORTS_PAGE_SIZE = 10;
 
 export interface PageInfo {
   readonly hasNextPage: boolean;
@@ -41,6 +42,7 @@ export interface ComplaintListItem {
   readonly supportsCount: number;
   readonly createdAt: string;
   readonly hidden: boolean;
+  readonly hasPendingReports: boolean;
   readonly category: CategoryRef;
 }
 
@@ -72,6 +74,7 @@ export interface ManagedComplaint {
   readonly category: CategoryRef;
   readonly author: ComplaintAuthor | null;
   readonly hiding: Hiding | null;
+  readonly hasPendingReports: boolean;
 }
 
 export interface StatusChange {
@@ -92,6 +95,39 @@ export interface HistoryPage {
 export interface ManagedDetail {
   readonly complaint: ManagedComplaint;
   readonly history: HistoryPage;
+  readonly reports: ReportsPage;
+}
+
+export const REPORT_REASON_LABELS = {
+  INAPPROPRIATE_LANGUAGE: 'Lenguaje inapropiado',
+  MISUSE: 'Uso indebido',
+};
+
+export const REPORT_STATUS_LABELS = {
+  PENDING: 'Pendiente',
+  DISMISSED: 'Descartada',
+  UPHELD: 'Confirmada',
+};
+
+export type ReportDecision = 'DISMISS' | 'UPHOLD_AND_HIDE';
+
+export interface ComplaintReport {
+  readonly id: string;
+  readonly reason: keyof typeof REPORT_REASON_LABELS;
+  readonly status: keyof typeof REPORT_STATUS_LABELS;
+  readonly createdAt: string;
+  readonly resolvedAt: string | null;
+}
+
+export interface ReportsPage {
+  readonly entries: readonly ComplaintReport[];
+  readonly hasNextPage: boolean;
+  readonly endCursor: string | null;
+}
+
+interface ReportResolution {
+  readonly complaint: ManagedComplaint;
+  readonly report: ComplaintReport;
 }
 
 export interface StatusUpdate {
@@ -105,10 +141,12 @@ export interface StatusUpdate {
 const COMPLAINT_FIELDS = `id title description status anonymous supportsCount createdAt
     category { ${CATEGORY_FIELDS} }
     author { name unit }
-    hidden hiddenAt hiddenReason hiddenBy { name }`;
+    hidden hiddenAt hiddenReason hiddenBy { name } hasPendingReports`;
 
 const CHANGE_FIELDS = 'id fromStatus toStatus note createdAt changedBy { name }';
 const HISTORY_FIELDS = `nodes { ${CHANGE_FIELDS} } pageInfo { hasNextPage endCursor }`;
+const REPORT_FIELDS = 'id reason status createdAt resolvedAt';
+const REPORTS_FIELDS = `nodes { ${REPORT_FIELDS} } pageInfo { hasNextPage endCursor }`;
 
 const CATEGORIES: GraphqlOperation = {
   name: 'ManagementCategories',
@@ -118,10 +156,10 @@ const CATEGORIES: GraphqlOperation = {
 const LIST: GraphqlOperation = {
   name: 'AdminComplaints',
   query: `query AdminComplaints($categoryId: ID, $status: ComplaintStatus, $visibility: ComplaintVisibility,
-    $first: Int, $after: String, $last: Int, $before: String) {
+    $hasPendingReports: Boolean, $first: Int, $after: String, $last: Int, $before: String) {
   adminComplaints(categoryId: $categoryId, status: $status, visibility: $visibility,
-      first: $first, after: $after, last: $last, before: $before) {
-    nodes { id title status anonymous supportsCount createdAt hidden category { ${CATEGORY_FIELDS} } }
+       hasPendingReports: $hasPendingReports, first: $first, after: $after, last: $last, before: $before) {
+    nodes { id title status anonymous supportsCount createdAt hidden hasPendingReports category { ${CATEGORY_FIELDS} } }
     pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
   }
 }`,
@@ -133,6 +171,7 @@ const DETAIL: GraphqlOperation = {
   adminComplaint(id: $id) {
     ${COMPLAINT_FIELDS}
     statusHistory(first: $first) { ${HISTORY_FIELDS} }
+    reports(first: ${REPORTS_PAGE_SIZE}) { ${REPORTS_FIELDS} }
   }
 }`,
 };
@@ -143,6 +182,23 @@ const HISTORY_MORE: GraphqlOperation = {
   adminComplaint(id: $id) {
     anonymous
     statusHistory(first: $first, after: $after) { ${HISTORY_FIELDS} }
+  }
+}`,
+};
+
+const REPORTS_MORE: GraphqlOperation = {
+  name: 'AdminComplaintReports',
+  query: `query AdminComplaintReports($id: ID!, $first: Int!, $after: String!) {
+  adminComplaint(id: $id) { reports(first: $first, after: $after) { ${REPORTS_FIELDS} } }
+}`,
+};
+
+const RESOLVE_REPORT: GraphqlOperation = {
+  name: 'ResolveComplaintReport',
+  query: `mutation ResolveComplaintReport($reportId: ID!, $decision: ComplaintReportDecision!) {
+  resolveComplaintReport(reportId: $reportId, decision: $decision) {
+    complaint { ${COMPLAINT_FIELDS} }
+    report { ${REPORT_FIELDS} }
   }
 }`,
 };
@@ -193,6 +249,7 @@ function decodeListItem(value: unknown, path: string): ComplaintListItem {
     supportsCount: prop(item, 'supportsCount', path, readInt),
     createdAt: prop(item, 'createdAt', path, readIsoDateTime),
     hidden: prop(item, 'hidden', path, readBoolean),
+    hasPendingReports: prop(item, 'hasPendingReports', path, readBoolean),
     category: prop(item, 'category', path, decodeCategory),
   };
 }
@@ -238,6 +295,7 @@ function decodeComplaintFields(value: unknown, path: string): ManagedComplaint {
     category: prop(complaint, 'category', path, decodeCategory),
     author: anonymous ? null : author,
     hiding,
+    hasPendingReports: prop(complaint, 'hasPendingReports', path, readBoolean),
   };
 }
 
@@ -272,6 +330,37 @@ function field(data: unknown, path: string, key: string): Record<string, unknown
   return readObject(readObject(data, path)[key], `${path}.${key}`);
 }
 
+function decodeReport(value: unknown, path: string): ComplaintReport {
+  const report = readObject(value, path);
+  const reason = report['reason'];
+  const status = report['status'];
+  if (reason !== 'INAPPROPRIATE_LANGUAGE' && reason !== 'MISUSE') {
+    throw new ResponseShapeError(`${path}.reason`, 'a report reason');
+  }
+  if (status !== 'PENDING' && status !== 'DISMISSED' && status !== 'UPHELD') {
+    throw new ResponseShapeError(`${path}.status`, 'a report status');
+  }
+  return {
+    id: prop(report, 'id', path, readString), reason, status,
+    createdAt: prop(report, 'createdAt', path, readIsoDateTime),
+    resolvedAt: prop(report, 'resolvedAt', path, nullable(readIsoDateTime)),
+  };
+}
+
+function decodeReports(value: unknown, path: string): ReportsPage {
+  const connection = readObject(value, path);
+  const info = prop(connection, 'pageInfo', path, readObject);
+  const hasNextPage = prop(info, 'hasNextPage', `${path}.pageInfo`, readBoolean);
+  const endCursor = prop(info, 'endCursor', `${path}.pageInfo`, nullable(readString));
+  if (hasNextPage && endCursor === null) {
+    throw new ResponseShapeError(`${path}.pageInfo.endCursor`, 'a cursor for the next reports page');
+  }
+  return {
+    entries: prop(connection, 'nodes', path, (nodes, at) => readArray(nodes, at, decodeReport)),
+    hasNextPage, endCursor,
+  };
+}
+
 export function decodeCategories(data: unknown, path: string): CategoryRef[] {
   return prop(readObject(data, path), 'categories', path, (value, at) => readArray(value, at, decodeCategory));
 }
@@ -289,7 +378,11 @@ export function decodeDetail(data: unknown, path: string): ManagedDetail {
   const at = `${path}.adminComplaint`;
   const raw = field(data, path, 'adminComplaint');
   const complaint = decodeComplaintFields(raw, at);
-  return { complaint, history: prop(raw, 'statusHistory', at, decodeHistory(complaint.anonymous)) };
+  return {
+    complaint,
+    history: prop(raw, 'statusHistory', at, decodeHistory(complaint.anonymous)),
+    reports: prop(raw, 'reports', at, decodeReports),
+  };
 }
 
 export function decodeHistoryMore(data: unknown, path: string): HistoryPage {
@@ -321,6 +414,7 @@ function listVariables(query: ListQuery): Record<string, unknown> {
     categoryId: query.category ?? undefined,
     status: query.status ?? undefined,
     visibility: query.visibility.toUpperCase(),
+    ...(query.pendingReports ? { hasPendingReports: true } : {}),
   };
   switch (query.page.kind) {
     case 'first':
@@ -351,6 +445,27 @@ export class ManagementApi {
 
   historyAfter(id: string, cursor: string): Observable<HistoryPage> {
     return this.client.execute(HISTORY_MORE, { id, first: HISTORY_PAGE_SIZE, after: cursor }, decodeHistoryMore);
+  }
+
+  reportsAfter(id: string, cursor: string): Observable<ReportsPage> {
+    return this.client.execute(REPORTS_MORE, { id, first: REPORTS_PAGE_SIZE, after: cursor }, (data, path) =>
+      prop(field(data, path, 'adminComplaint'), 'reports', `${path}.adminComplaint`, decodeReports),
+    );
+  }
+
+  resolveReport(id: string, reportId: string, decision: ReportDecision): Observable<ReportResolution> {
+    return this.client.execute(RESOLVE_REPORT, { reportId, decision }, (data, path) => {
+      const at = `${path}.resolveComplaintReport`;
+      const payload = field(data, path, 'resolveComplaintReport');
+      const complaint = prop(payload, 'complaint', at, decodeComplaintFields);
+      const report = prop(payload, 'report', at, decodeReport);
+      if (complaint.id !== id || report.id !== reportId ||
+          report.status !== (decision === 'DISMISS' ? 'DISMISSED' : 'UPHELD') ||
+          (decision === 'UPHOLD_AND_HIDE' && complaint.hiding === null)) {
+        throw new ResponseShapeError(at, 'the requested report resolution');
+      }
+      return { complaint, report };
+    });
   }
 
   updateStatus(id: string, status: ComplaintStatus, note: string | null): Observable<StatusUpdate> {

@@ -20,6 +20,7 @@ import { IconComponent } from '../../shared/ui/icon';
 import { ModalComponent } from '../../shared/ui/modal';
 import { StateMessageComponent } from '../../shared/ui/state-message';
 import { ManagementDetailStore } from './detail-store';
+import { REPORT_REASON_LABELS, REPORT_STATUS_LABELS, ReportDecision } from './management-api';
 import { parseListQuery, matchesFilters } from './management-query';
 import { FieldProblem, NOTE_MAX_LENGTH, REASON_MAX_LENGTH } from './management-validation';
 
@@ -46,11 +47,18 @@ export class ManagementDetail {
 
   private readonly heading = viewChild<ElementRef<HTMLElement>>('heading');
   private readonly manageButton = viewChild<ElementRef<HTMLElement>>('manageButton');
+  private readonly reportsHeading = viewChild<ElementRef<HTMLElement>>('reportsHeading');
+  private readonly reportCancel = viewChild<ElementRef<HTMLButtonElement>>('reportCancel');
+  private readonly checkHeading = viewChild<ElementRef<HTMLElement>>('checkHeading');
+  private readonly feedbackMessage = viewChild<ElementRef<HTMLElement>>('feedbackMessage');
+  private reportTrigger: HTMLButtonElement | null = null;
 
   protected readonly statuses = COMPLAINT_STATUSES;
   protected readonly statusLabel = statusLabel;
   protected readonly noteMax = NOTE_MAX_LENGTH;
   protected readonly reasonMax = REASON_MAX_LENGTH;
+  protected readonly reportReasonLabels = REPORT_REASON_LABELS;
+  protected readonly reportStatusLabels = REPORT_STATUS_LABELS;
 
   private readonly id = toSignal(this.route.paramMap.pipe(map((params) => params.get('id') ?? '')), {
     initialValue: '',
@@ -96,6 +104,7 @@ export class ManagementDetail {
   constructor() {
     effect(() => {
       const id = this.id();
+      this.reportTrigger = null;
       untracked(() => this.store.load(id));
     });
 
@@ -117,10 +126,50 @@ export class ManagementDetail {
     effect(() => {
       const hidden = this.isHidden();
       if (wasHidden !== null && wasHidden !== hidden) {
-        untracked(() => afterNextRender(() => this.manageButton()?.nativeElement.focus(), { injector: this.injector }));
+        untracked(() => {
+          const reportsHeading = this.reportsHeading()?.nativeElement;
+          if (this.store.uncertain() === null && reportsHeading?.ownerDocument.activeElement !== reportsHeading) {
+            this.afterRender(() => this.manageButton()?.nativeElement.focus());
+          }
+        });
       }
       wasHidden = this.ready() === null ? null : hidden;
     });
+
+    let hadCheck = false;
+    effect(() => {
+      const check = this.store.uncertain();
+      if (check !== null && (!hadCheck || check.checkFailed)) {
+        untracked(() => this.afterRender(() => this.checkHeading()?.nativeElement.focus()));
+      } else if (check === null && hadCheck) {
+        untracked(() => this.afterRender(() => this.feedbackMessage()?.nativeElement.focus()));
+      }
+      hadCheck = check !== null;
+    });
+  }
+
+  private afterRender(callback: () => void): void {
+    afterNextRender(callback, { injector: this.injector });
+  }
+
+  protected openReportConfirmation(reportId: string, decision: ReportDecision, trigger: HTMLButtonElement): void {
+    if (this.store.openReportConfirmation(reportId, decision)) {
+      this.reportTrigger = trigger;
+      this.afterRender(() => this.reportCancel()?.nativeElement.focus());
+    }
+  }
+
+  protected cancelReportConfirmation(): void {
+    const trigger = this.reportTrigger;
+    this.reportTrigger = null;
+    this.store.cancelReportConfirmation();
+    this.afterRender(() => trigger?.focus());
+  }
+
+  protected submitReport(): void {
+    this.reportTrigger = null;
+    this.reportsHeading()?.nativeElement.focus();
+    this.store.resolveReport();
   }
 
   protected date(isoDateTime: string): string {

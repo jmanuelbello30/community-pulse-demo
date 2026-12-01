@@ -1,3 +1,5 @@
+@use './complaint-chips';
+
 :host {
   display: block;
   overflow-wrap: anywhere;
@@ -192,11 +194,6 @@ form {
 .match {
   gap: var(--space-sm);
 }
-.match-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-xs);
-}
 .excerpt {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -205,6 +202,19 @@ form {
 }
 .match-actions {
   justify-content: space-between;
+}
+.match-support {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-xs);
+}
+.support-status {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.support-status.supported {
+  color: var(--color-primary-strong);
 }
 .similar-status button {
   margin-top: var(--space-xs);
@@ -272,6 +282,8 @@ button:disabled {
   }
   form {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    // The spanning sidebar can grow the second row, but not the draft row.
+    grid-template-rows: max-content 1fr;
     gap: var(--space-lg);
   }
   .draft,

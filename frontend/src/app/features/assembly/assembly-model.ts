@@ -2,7 +2,7 @@
 // presentation model of the assembly report.
 
 import { CategoryRef, ComplaintStatus } from '../../shared/model/complaint-types';
-import { RankedComplaint } from '../summary/summary-model';
+import { RankedComplaint } from '../../shared/model/ranked-complaint';
 
 export interface AssemblyReportResponse {
   readonly community: { readonly id: string; readonly name: string };

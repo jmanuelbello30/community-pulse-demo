@@ -46,7 +46,10 @@ describe('resident routing', () => {
     expect(TestBed.inject(Router).url).toBe('/residente/reclamos');
     replyData(expectOperation(http, 'ResidentCategories'), { categories: [] });
     replyData(expectOperation(http, 'ResidentComplaints'), {
-      complaints: { nodes: [], pageInfo: { hasNextPage: false, hasPreviousPage: false, startCursor: null, endCursor: null } },
+      complaints: {
+        nodes: [], totalCount: 0, rangeStart: null, rangeEnd: null,
+        pageInfo: { hasNextPage: false, hasPreviousPage: false, startCursor: null, endCursor: null },
+      },
     });
   });
 
@@ -63,7 +66,8 @@ describe('resident routing', () => {
     replyData(expectOperation(http, 'ResidentComplaintDetail'), {
       complaint: {
         id: '11', title: 'Fuga de agua', description: 'Descripción del reclamo.', status: 'NEW',
-        anonymous: true, supportsCount: 28, viewerHasSupported: false, author: null,
+        anonymous: true, supportsCount: 28, viewerHasSupported: false, viewerIsAuthor: false, author: null,
+        hasPendingReports: false, viewerHasReported: false, viewerHasPendingReport: false,
         category: { id: '1', name: 'Agua', slug: 'agua' }, createdAt: '2026-11-25T10:00:00-03:00',
       },
     });

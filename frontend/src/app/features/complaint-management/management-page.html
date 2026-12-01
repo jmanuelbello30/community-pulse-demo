@@ -49,6 +49,16 @@
         <cp-icon name="chevron-down" class="caret" />
       </div>
     </div>
+    <div class="field">
+      <label for="filter-reports" class="visually-hidden">Denuncias</label>
+      <div class="select">
+        <select id="filter-reports" (change)="onFilter('reports', $event)">
+          <option value="" [selected]="!filters().pendingReports">Con o sin denuncias</option>
+          <option value="pending" [selected]="filters().pendingReports">Con denuncias pendientes</option>
+        </select>
+        <cp-icon name="chevron-down" class="caret" />
+      </div>
+    </div>
     @if (filtersActive()) {
       <button type="button" class="clear" (click)="clearFilters()">Limpiar filtros</button>
     }
@@ -160,6 +170,9 @@
                       <cp-status-chip [status]="item.status" />
                       @if (item.hidden) {
                         <span class="flag"><cp-icon name="eye-off" /> Oculto</span>
+                      }
+                      @if (item.hasPendingReports) {
+                        <span class="flag report-flag"><cp-icon name="alert" /> Denuncia pendiente</span>
                       }
                     </span>
                     <cp-supports-chip [count]="item.supportsCount" />

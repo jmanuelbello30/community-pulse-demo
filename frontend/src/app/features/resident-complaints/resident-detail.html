@@ -35,6 +35,9 @@
         <div class="chips">
           <cp-category-chip [name]="complaint.category.name" [slug]="complaint.category.slug" />
           <cp-status-chip [status]="complaint.status" />
+          @if (complaint.hasPendingReports) {
+            <cp-reported-complaint-chip />
+          }
         </div>
         @if (page()) {
           <h1>{{ complaint.title }}</h1>
@@ -67,7 +70,9 @@
         <p>{{ complaint.description }}</p>
       </section>
 
-      <div class="support" [attr.aria-busy]="view.phase === 'sending' || view.phase === 'checking'">
+      @let pending = complaint.viewerHasPendingReport && !complaint.viewerIsAuthor && !complaint.viewerHasSupported;
+      @let uncertain = view.phase === 'uncertain' || view.phase === 'checking';
+      <div class="support" [attr.aria-busy]="view.phase === 'sending' || view.phase === 'checking' || view.phase === 'checking-pending'">
         <div class="support-summary">
           <div class="support-icon"><cp-icon name="users" /></div>
           <div>
@@ -86,11 +91,21 @@
               reclamos, pero no publicar ni apoyar.
             </p>
           }
-          @if (complaint.viewerHasSupported) {
-            <p class="supported"><cp-icon name="check-circle" /> Ya apoyaste este reclamo</p>
-          } @else if (view.phase === 'denied') {
+          @if (complaint.viewerIsAuthor) {
+            <p class="notice">Tu reclamo</p>
+          } @else if (complaint.viewerHasSupported) {
+            <p class="supported">
+              <cp-icon name="check-circle" />
+              <span>
+                @if (view.supportConfirmed) {
+                  <strong class="support-confirmation">Apoyo registrado</strong>
+                }
+                Ya apoyaste este reclamo
+              </span>
+            </p>
+          } @else if (view.phase === 'denied' && !pending) {
             <p class="notice">No tienes permiso para apoyar este reclamo.</p>
-          } @else if (view.phase === 'uncertain' || view.phase === 'checking') {
+          } @else if (uncertain) {
             <p class="notice">
               @if (view.checkFailed) {
                 No pudimos comprobar el estado.
@@ -98,45 +113,124 @@
               No sabemos si tu apoyo quedó registrado. Comprueba su estado antes de volver a
               enviarlo.
             </p>
-          } @else if (view.phase === 'not-yet') {
+          } @else if (view.phase === 'not-yet' && !pending) {
             <p class="notice">
-              Tu apoyo todavía no está confirmado. El envío anterior todavía podría
-              estar en curso.
+              Tu apoyo todavía no está confirmado. El envío anterior todavía podría estar en curso.
               @if (!sanction.blocked()) {
                 Si quieres, puedes volver a apoyar.
               }
             </p>
           }
+          @if (pending) {
+            <p class="notice" [id]="'support-report-warning-' + complaint.id">Podrás apoyar este reclamo cuando se resuelva tu denuncia</p>
+            @if (view.checkFailed && !uncertain) {
+              <p>No pudimos comprobar el estado de tu denuncia.</p>
+            }
+          }
         </div>
 
-        @if (view.phase === 'uncertain' || view.phase === 'checking') {
+        @if (uncertain) {
           <button
             type="button"
             class="check"
-            [attr.aria-disabled]="view.phase === 'checking'"
+            [attr.aria-disabled]="busy()"
             (click)="check($event)"
           >
             <cp-icon name="refresh" />
             {{ view.phase === 'checking' ? 'Comprobando…' : 'Comprobar estado' }}
           </button>
-        } @else if (!complaint.viewerHasSupported && view.phase !== 'denied') {
+        }
+        @if (pending || (!uncertain && !complaint.viewerIsAuthor && !complaint.viewerHasSupported && view.phase !== 'denied')) {
+          @let warn = !pending && complaint.hasPendingReports && !sanction.blocked() && !busy();
+          @if (warn) {
+            <p class="notice" [id]="'support-report-warning-' + complaint.id">
+              Puedes apoyar este reclamo. La administración está revisando la denuncia y, según lo que decida, puede que el reclamo no se tome en cuenta.
+            </p>
+          }
           <button
             type="button"
             class="primary"
-            [disabled]="view.phase === 'sending' || sanction.blocked()"
+            [disabled]="pending || busy() || sanction.blocked()"
+            [attr.aria-describedby]="pending || warn ? 'support-report-warning-' + complaint.id : null"
             (click)="support($event)"
           >
-            <cp-icon [name]="sanction.blocked() ? 'lock' : 'users'" />
+            <cp-icon [name]="pending || sanction.blocked() ? 'lock' : 'users'" />
             {{
               view.phase === 'sending'
                 ? 'Registrando apoyo…'
-                : sanction.blocked()
+                : sanction.blocked() && !pending
                   ? 'Apoyos deshabilitados por restricción'
                   : 'Apoyar'
             }}
           </button>
         }
+        @if (pending && !uncertain) {
+          <button class="check" type="button" [attr.aria-disabled]="busy()" (click)="checkPendingReport($event)">
+            <cp-icon name="refresh" />
+            {{ view.phase === 'checking-pending' ? 'Comprobando…' : 'Comprobar estado de mi denuncia' }}
+          </button>
+        }
       </div>
+
+      @if (!complaint.viewerIsAuthor) {
+        @let phase = reportPhase();
+        <div class="report">
+          <div #reportFeedback class="feedback" tabindex="-1" role="status">
+            @switch (phase) {
+              @case ('sending') { <p>Enviando denuncia…</p> }
+              @case ('confirmed') { <p class="supported">Denuncia enviada</p> }
+              @case ('denied') { <p class="notice">No tienes permiso para denunciar este reclamo.</p> }
+              @case ('uncertain') {
+                <p class="notice">
+                  @if (reportCheckFailed()) { No pudimos comprobar el estado. }
+                  No sabemos si tu denuncia quedó registrada. Comprueba su estado antes de volver a enviarla.
+                </p>
+              }
+              @case ('checking') { <p>Comprobando el estado de la denuncia…</p> }
+              @case ('not-yet') {
+                <p class="notice">Tu denuncia todavía no está confirmada. El envío anterior podría seguir en curso.</p>
+              }
+              @default {
+                @if (complaint.viewerHasReported) { <p>Ya denunciaste este reclamo.</p> }
+              }
+            }
+          </div>
+          @if (!complaint.viewerHasReported) {
+            @if (phase === 'confirming') {
+              <form
+                class="report-form"
+                aria-label="Denunciar reclamo"
+                [formGroup]="reportForm"
+                (ngSubmit)="sendReport($event)"
+              >
+                <p>Confirma el motivo de la denuncia para que la administración pueda revisarla.</p>
+                <label class="report-field">
+                  <span>Motivo de la denuncia</span>
+                  <select #reasonField formControlName="reason" required>
+                    <option value="">Selecciona un motivo</option>
+                    <option value="INAPPROPRIATE_LANGUAGE">Lenguaje inapropiado</option>
+                    <option value="MISUSE">Uso indebido</option>
+                  </select>
+                </label>
+                <div class="report-actions">
+                  <button class="report-secondary" type="button" (click)="cancelReport()">Cancelar</button>
+                  <button class="primary" type="submit" [disabled]="reportForm.invalid || busy()">
+                    Enviar denuncia
+                  </button>
+                </div>
+              </form>
+            } @else if (phase === 'uncertain' || phase === 'checking') {
+              <button class="report-secondary" type="button" [attr.aria-disabled]="busy()" (click)="checkReport($event)">
+                Comprobar estado de la denuncia
+              </button>
+            } @else if (phase === 'idle' || phase === 'not-yet') {
+              <button #reportAction class="report-secondary" type="button" [disabled]="busy()" (click)="openReport()">
+                Denunciar reclamo
+              </button>
+            }
+          }
+        </div>
+      }
     </article>
   }
 }

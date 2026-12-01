@@ -1,3 +1,5 @@
+@use './complaint-chips';
+
 :host {
   display: block;
 }
@@ -13,7 +15,6 @@
 .loading {
   color: var(--color-text-muted);
 }
-.chips,
 .byline,
 .byline span,
 .byline time,
@@ -25,7 +26,6 @@ button,
   align-items: center;
   gap: var(--space-sm);
 }
-.chips,
 .byline {
   flex-wrap: wrap;
 }
@@ -103,6 +103,9 @@ h3 {
   color: var(--color-primary-strong-hover);
   font-weight: 700;
 }
+.support-confirmation {
+  display: block;
+}
 button {
   min-height: var(--control-height);
   justify-content: center;
@@ -115,10 +118,11 @@ button {
   background: var(--color-primary-strong);
   color: var(--color-on-dark);
 }
-.primary:hover:not([aria-disabled='true']) {
+.primary:hover:not(:disabled) {
   background: var(--color-primary-strong-hover);
 }
-.check {
+.check,
+.report-secondary {
   background: var(--color-surface);
   color: var(--color-primary-strong);
   border-color: var(--color-border-strong);
@@ -129,6 +133,46 @@ button[aria-disabled='true'] {
 .primary:disabled {
   color: var(--color-text-muted);
   background: var(--color-surface-muted);
+}
+
+.report .feedback:not(:empty) + button {
+  margin-top: var(--space-sm);
+}
+.report-form {
+  display: grid;
+  gap: var(--space-md);
+  max-width: 28rem;
+  padding: var(--space-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-canvas);
+}
+.report-form p {
+  color: var(--color-text-muted);
+}
+.report-field {
+  display: grid;
+  gap: var(--space-xs);
+  min-width: 0;
+  font-weight: 700;
+}
+.report-field select {
+  width: 100%;
+  min-width: 0;
+  height: var(--control-height);
+  padding-inline: var(--space-sm);
+  border: 1px solid var(--color-text-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-weight: 400;
+}
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+.report-actions .report-secondary {
+  border-color: var(--color-text-subtle);
 }
 
 @media (min-width: 768px) {
@@ -147,7 +191,7 @@ button[aria-disabled='true'] {
   :host(.routed-detail) .support {
     padding: var(--space-lg);
   }
-  :host(.routed-detail) button {
+  :host(.routed-detail) .support button {
     justify-self: start;
     min-width: 15rem;
   }

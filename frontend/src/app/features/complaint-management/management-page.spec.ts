@@ -9,6 +9,7 @@ import {
   expectOperation,
   pending,
   replyData,
+  replyNetworkFailure,
   userData,
   variablesOf,
 } from '../../../testing/graphql-testing';
@@ -20,8 +21,11 @@ import {
   hiddenFields,
   listData,
   listNode,
+  reportNode,
+  reportPage,
+  resolvePayload,
   statusPayload,
-} from '../../../testing/management-fixtures';
+} from './management-test-fixtures';
 
 const TOKEN_KEY = 'community-pulse.session-token';
 
@@ -178,6 +182,71 @@ describe('complaint management screen', () => {
     await settle();
     expect(router.url).toBe('/reclamos');
     await answerList([listNode('1')]);
+  });
+
+  it('filters pending reports through the URL and removes a resolved item without closing its detail', async () => {
+    await openList('/reclamos?status=new&after=c20');
+    select('filter-reports', 'pending');
+    await settle();
+    expect(router.url).toBe('/reclamos?status=new&reports=pending');
+    const list = await answerList([listNode('11', { hasPendingReports: true })]);
+    expect(variablesOf(list)).toEqual({ status: 'NEW', visibility: 'ALL', hasPendingReports: true, first: 20 });
+    expect(card('11').textContent).toContain('Denuncia pendiente');
+    card('11').click();
+    await settle();
+    await answerDetail({ id: '11', hasPendingReports: true, reports: reportPage([reportNode('30')]) });
+    expect(root().querySelectorAll('.report-flag')).toHaveLength(2);
+    expect(element('#report-title-0').textContent).toContain('Uso indebido');
+    expect(root().querySelector('time[datetime="2026-11-15T09:30:00-03:00"]')).not.toBeNull();
+
+    const dismiss = buttonLabelled('Descartar');
+    dismiss.click();
+    await settle();
+    expect(root().querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement?.textContent).toContain('Cancelar');
+    expect(pending(http, 'ResolveComplaintReport')).toHaveLength(0);
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(document.activeElement).toBe(dismiss);
+    dismiss.click();
+    await settle();
+    buttonLabelled('Sí, descartar denuncia').click();
+    const resolution = await op('ResolveComplaintReport');
+    expect(variablesOf(resolution)).toEqual({ reportId: '30', decision: 'DISMISS' });
+    const resolvedAt = '2026-11-16T10:00:00-03:00';
+    replyData(resolution, resolvePayload({ id: '11' }, reportNode('30', { status: 'DISMISSED', resolvedAt })));
+    await answerList([]);
+    expect(root().querySelector('a.card')).toBeNull();
+    expect(root().querySelector('.report-flag')).toBeNull();
+    expect(root().textContent).toContain('Este reclamo ya no coincide con los filtros');
+    expect(root().textContent).toContain('Descartada');
+    expect(root().querySelector(`time[datetime="${resolvedAt}"]`)).not.toBeNull();
+    expect(router.url).toBe('/reclamos/11?status=new&reports=pending');
+  });
+
+  it('offers a reachable read-only check in the uncertainty feedback after confirming a report', async () => {
+    await openList('/reclamos/11');
+    await answerDetail({ id: '11', hasPendingReports: true, reports: reportPage([reportNode('30')]) });
+    buttonLabelled('Confirmar y ocultar').click();
+    await settle();
+    buttonLabelled('Sí, confirmar y ocultar').click();
+    const request = await op('ResolveComplaintReport');
+    expect(variablesOf(request)).toEqual({ reportId: '30', decision: 'UPHOLD_AND_HIDE' });
+    replyNetworkFailure(request);
+    await settle();
+    expect(document.activeElement?.id).toBe('uncertain-title');
+    expect(root().querySelector('[role="dialog"]')).toBeNull();
+    expect(buttonLabelled('Confirmar y ocultar').disabled).toBe(true);
+    const check = buttonLabelled('Comprobar estado actual');
+    expect(check.closest('[aria-labelledby="uncertain-title"]')).not.toBeNull();
+    expect(check.disabled).toBe(false);
+    expect(pending(http, 'AdminComplaintDetail')).toHaveLength(0);
+    check.click();
+    await answerDetail({ id: '11', ...hiddenFields(), reports: reportPage([reportNode('30', { status: 'UPHELD' })]) });
+    await answerList([listNode('11', { hidden: true })]);
+    expect(root().textContent).toContain('No podemos saber si la resolvió el envío anterior u otra acción');
+    expect(root().textContent).toContain('Reclamo oculto');
+    expect(pending(http, 'ResolveComplaintReport')).toHaveLength(0);
   });
 
   it('pages with Siguiente and Anterior using the server cursors', async () => {

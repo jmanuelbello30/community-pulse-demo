@@ -202,7 +202,12 @@
                 @for (item of view.ranking; track item.id; let position = $index) {
                   <tr>
                     <td class="num tabular" data-label="N.º">{{ position + 1 }}</td>
-                    <td class="title" data-label="Reclamo">{{ item.title }}</td>
+                    <td class="title" data-label="Reclamo">
+                      <div>{{ item.title }}</div>
+                      @if (item.hasPendingReports) {
+                        <span class="pending-report">Denuncia pendiente</span>
+                      }
+                    </td>
                     <td data-label="Categoría">
                       <cp-category-chip [slug]="item.category.slug" [name]="item.category.name" />
                     </td>

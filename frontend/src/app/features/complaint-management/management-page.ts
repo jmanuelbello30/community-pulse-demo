@@ -117,7 +117,7 @@ export class ManagementPage {
     return formatInstantDate(isoDateTime);
   }
 
-  protected onFilter(kind: 'category' | 'status' | 'visibility', event: Event): void {
+  protected onFilter(kind: 'category' | 'status' | 'visibility' | 'reports', event: Event): void {
     const target = event.target;
     if (!(target instanceof HTMLSelectElement)) {
       return;
@@ -129,7 +129,9 @@ export class ManagementPage {
         ? { ...current, category: value === '' ? null : value }
         : kind === 'status'
           ? { ...current, status: statusFromParam(value) }
-          : { ...current, visibility: VISIBILITIES.find((option) => option === value) ?? DEFAULT_FILTERS.visibility };
+          : kind === 'reports'
+            ? { ...current, pendingReports: value === 'pending' }
+            : { ...current, visibility: VISIBILITIES.find((option) => option === value) ?? DEFAULT_FILTERS.visibility };
     // New filters start on the first page and clear the selection.
     void this.navigate({ ...next, page: FIRST_PAGE }, null, false);
   }

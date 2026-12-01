@@ -29,13 +29,17 @@ export interface ResidentCard {
   readonly status: ComplaintStatus;
   readonly anonymous: boolean;
   readonly supportsCount: number;
+  readonly viewerHasSupported: boolean;
+  readonly viewerIsAuthor: boolean;
+  readonly hasPendingReports: boolean;
+  readonly viewerHasReported: boolean;
   readonly createdAt: string;
   readonly category: ResidentCategory;
   readonly author: { readonly name: string; readonly unit: string | null } | null;
 }
 
 export interface ResidentDetail extends ResidentCard {
-  readonly viewerHasSupported: boolean;
+  readonly viewerHasPendingReport: boolean;
 }
 
 export interface ResidentPage {
@@ -48,14 +52,32 @@ export interface ResidentPage {
   };
 }
 
-type MutationComplaint = Pick<ResidentDetail, 'id' | 'supportsCount' | 'viewerHasSupported'>;
+export interface ResidentListConnection extends ResidentPage {
+  readonly totalCount: number;
+  readonly rangeStart: number | null;
+  readonly rangeEnd: number | null;
+}
 
-const CARD_FIELDS = `id title description status anonymous supportsCount createdAt
+type ResidentListParams = {
+  categoryId?: string;
+  status?: ComplaintStatus;
+  search?: string;
+} & (
+  | { page: number; first: number; after?: never; before?: never; last?: never }
+  | { page?: null; first?: number; after?: string; before?: string; last?: number }
+);
+
+type SupportResult = Pick<ResidentCard, 'id' | 'supportsCount' | 'viewerHasSupported'>;
+export type ComplaintFlagReason = 'INAPPROPRIATE_LANGUAGE' | 'MISUSE';
+export type ResidentReportSnapshot = Pick<ResidentCard, 'id' | 'hasPendingReports' | 'viewerHasReported'>;
+export type ResidentReportResult = ResidentReportSnapshot & Pick<ResidentDetail, 'viewerHasPendingReport'>;
+
+const CARD_FIELDS = `id title description status anonymous supportsCount viewerHasSupported viewerIsAuthor createdAt
+    hasPendingReports viewerHasReported
     category { ${CATEGORY_FIELDS} }
     author { name unit }`;
 const PAGE_FIELDS = `nodes { ${CARD_FIELDS} }
     pageInfo { startCursor endCursor hasNextPage hasPreviousPage }`;
-const MUTATION_FIELDS = 'complaint { id supportsCount viewerHasSupported }';
 
 const CATEGORIES: GraphqlOperation = {
   name: 'ResidentCategories',
@@ -64,24 +86,33 @@ const CATEGORIES: GraphqlOperation = {
 
 const LIST: GraphqlOperation = {
   name: 'ResidentComplaints',
-  query: `query ResidentComplaints($categoryId: ID, $status: ComplaintStatus,
-    $first: Int, $after: String, $last: Int, $before: String) {
-    complaints(categoryId: $categoryId, status: $status, first: $first, after: $after,
-        last: $last, before: $before) { ${PAGE_FIELDS} }
+  query: `query ResidentComplaints($categoryId: ID, $status: ComplaintStatus, $search: String,
+    $first: Int, $page: Int, $after: String, $last: Int, $before: String) {
+    complaints(categoryId: $categoryId, status: $status, search: $search, first: $first, after: $after,
+        last: $last, before: $before, page: $page) { ${PAGE_FIELDS} totalCount rangeStart rangeEnd }
   }`,
 };
 
 const DETAIL: GraphqlOperation = {
   name: 'ResidentComplaintDetail',
   query: `query ResidentComplaintDetail($id: ID!) {
-    complaint(id: $id) { ${CARD_FIELDS} viewerHasSupported }
+    complaint(id: $id) { ${CARD_FIELDS} viewerHasPendingReport }
   }`,
 };
 
 const SUPPORT: GraphqlOperation = {
   name: 'SupportComplaint',
   query: `mutation SupportComplaint($complaintId: ID!) {
-    supportComplaint(complaintId: $complaintId) { ${MUTATION_FIELDS} }
+    supportComplaint(complaintId: $complaintId) { complaint { id supportsCount viewerHasSupported } }
+  }`,
+};
+
+const REPORT: GraphqlOperation = {
+  name: 'ReportComplaint',
+  query: `mutation ReportComplaint($complaintId: ID!, $reason: ComplaintFlagReason!) {
+    reportComplaint(complaintId: $complaintId, reason: $reason) {
+      complaint { id hasPendingReports viewerHasReported viewerHasPendingReport }
+    }
   }`,
 };
 
@@ -103,7 +134,7 @@ const CREATE: GraphqlOperation = {
   name: 'CreateComplaint',
   query: `mutation CreateComplaint($title: String!, $description: String!, $categoryId: ID!, $anonymous: Boolean!) {
     createComplaint(title: $title, description: $description, categoryId: $categoryId, anonymous: $anonymous) {
-      ${MUTATION_FIELDS}
+      complaint { id }
     }
   }`,
 };
@@ -127,6 +158,10 @@ function decodeCard(value: unknown, path: string): ResidentCard {
     status: prop(card, 'status', path, decodeStatus),
     anonymous,
     supportsCount: prop(card, 'supportsCount', path, readInt),
+    viewerHasSupported: prop(card, 'viewerHasSupported', path, readBoolean),
+    viewerIsAuthor: prop(card, 'viewerIsAuthor', path, readBoolean),
+    hasPendingReports: prop(card, 'hasPendingReports', path, readBoolean),
+    viewerHasReported: prop(card, 'viewerHasReported', path, readBoolean),
     createdAt: prop(card, 'createdAt', path, readIsoDateTime),
     category: prop(card, 'category', path, decodeCategory),
     author: anonymous ? null : author,
@@ -134,10 +169,9 @@ function decodeCard(value: unknown, path: string): ResidentCard {
 }
 
 function decodeDetail(value: unknown, path: string): ResidentDetail {
-  const complaint = readObject(value, path);
   return {
-    ...decodeCard(complaint, path),
-    viewerHasSupported: prop(complaint, 'viewerHasSupported', path, readBoolean),
+    ...decodeCard(value, path),
+    viewerHasPendingReport: prop(readObject(value, path), 'viewerHasPendingReport', path, readBoolean),
   };
 }
 
@@ -159,16 +193,36 @@ function decodePage(value: unknown, path: string): ResidentPage {
   };
 }
 
+function decodeListPage(value: unknown, path: string): ResidentListConnection {
+  const connection = readObject(value, path);
+  return {
+    ...decodePage(connection, path),
+    totalCount: prop(connection, 'totalCount', path, readInt),
+    rangeStart: prop(connection, 'rangeStart', path, nullable(readInt)),
+    rangeEnd: prop(connection, 'rangeEnd', path, nullable(readInt)),
+  };
+}
+
 function decodeField<T>(key: string, decoder: Decoder<T>): Decoder<T> {
   return (value, path) => prop(readObject(value, path), key, path, decoder);
 }
 
-const decodeMutation = decodeField('complaint', (value, path): MutationComplaint => {
+const decodeSupport = decodeField('complaint', (value, path): SupportResult => {
   const complaint = readObject(value, path);
   return {
     id: prop(complaint, 'id', path, readString),
     supportsCount: prop(complaint, 'supportsCount', path, readInt),
     viewerHasSupported: prop(complaint, 'viewerHasSupported', path, readBoolean),
+  };
+});
+
+const decodeReport = decodeField('complaint', (value, path): ResidentReportResult => {
+  const complaint = readObject(value, path);
+  return {
+    id: prop(complaint, 'id', path, readString),
+    hasPendingReports: prop(complaint, 'hasPendingReports', path, readBoolean),
+    viewerHasReported: prop(complaint, 'viewerHasReported', path, readBoolean),
+    viewerHasPendingReport: prop(complaint, 'viewerHasPendingReport', path, readBoolean),
   };
 });
 
@@ -181,23 +235,20 @@ export class ResidentApi {
       readArray(value, path, decodeCategory)));
   }
 
-  list(params: {
-    categoryId?: string;
-    status?: ComplaintStatus;
-    first?: number;
-    after?: string;
-    last?: number;
-    before?: string;
-  }): Observable<ResidentPage> {
-    return this.client.execute(LIST, params, decodeField('complaints', decodePage));
+  list(params: ResidentListParams): Observable<ResidentListConnection> {
+    return this.client.execute(LIST, params, decodeField('complaints', decodeListPage));
   }
 
   detail(id: string): Observable<ResidentDetail> {
     return this.client.execute(DETAIL, { id }, decodeField('complaint', decodeDetail));
   }
 
-  support(id: string): Observable<MutationComplaint> {
-    return this.client.execute(SUPPORT, { complaintId: id }, decodeField('supportComplaint', decodeMutation));
+  support(id: string): Observable<SupportResult> {
+    return this.client.execute(SUPPORT, { complaintId: id }, decodeField('supportComplaint', decodeSupport));
+  }
+
+  report(id: string, reason: ComplaintFlagReason): Observable<ResidentReportResult> {
+    return this.client.execute(REPORT, { complaintId: id, reason }, decodeField('reportComplaint', decodeReport));
   }
 
   suggest(text: string): Observable<ResidentCategory | null> {
@@ -214,7 +265,8 @@ export class ResidentApi {
     description: string;
     categoryId: string;
     anonymous: boolean;
-  }): Observable<MutationComplaint> {
-    return this.client.execute(CREATE, input, decodeField('createComplaint', decodeMutation));
+  }): Observable<string> {
+    return this.client.execute(CREATE, input, decodeField('createComplaint',
+      decodeField('complaint', decodeField('id', readString))));
   }
 }

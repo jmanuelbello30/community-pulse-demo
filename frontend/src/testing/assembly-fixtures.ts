@@ -15,6 +15,7 @@ export function rankedNode(id: string, overrides: Record<string, unknown> = {}):
     anonymous: false,
     createdAt: '2026-11-12T15:00:00-03:00',
     affectedCount: 5,
+    hasPendingReports: false,
     category: { id: '1', name: 'Agua', slug: 'agua' },
     ...overrides,
   };
