@@ -5,7 +5,7 @@ description: Implementa y verifica el frontend Angular de Community Pulse (carpe
 
 # Angular en Community Pulse
 
-Aplica las reglas generales de `AGENTS.md`. Esta skill solo cubre `frontend/`; para el backend usa `/rails-minitest`. El backend manda en autorización, visibilidad y anonimato: el cliente organiza la navegación, no la protege.
+Aplica las reglas generales de `AGENTS.md`. Esta skill solo cubre `frontend/`; para el backend invoca la skill `rails-minitest`. El backend manda en autorización, visibilidad y anonimato: el cliente organiza la navegación, no la protege.
 
 ## Cuándo aplicarla
 
