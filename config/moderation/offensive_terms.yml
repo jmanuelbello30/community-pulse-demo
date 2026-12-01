@@ -3,8 +3,8 @@
 # - Every form is listed explicitly: there are no plural or gender rules.
 # - Matching ignores case and accents (the letter ñ stays distinct) and only
 #   matches whole words; multi-word entries must appear as consecutive words.
-# - Keep the list small and conservative: only insults aimed at people, never
-#   words with an everyday meaning (for example "perra", "basura", "maldito").
+# - Keep the list small and conservative: prefer explicit insults or profanity.
+#   Leave ambiguous words like "perra" unlisted on their own.
 # - Entries are quoted so YAML does not turn words such as "no" into booleans.
 # - Changing this file requires restarting the application.
 terms:
@@ -39,7 +39,12 @@ terms:
   - "maricones"
   - "conchetumadre"
   - "conchetumare"
+  - "mierda"
   - "hijo de puta"
   - "hijos de puta"
   - "hija de puta"
   - "hijas de puta"
+  - "hijo de perra"
+  - "hijos de perra"
+  - "hija de perra"
+  - "hijas de perra"

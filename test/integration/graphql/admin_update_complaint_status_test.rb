@@ -150,8 +150,8 @@ class GraphqlAdminUpdateComplaintStatusTest < ActionDispatch::IntegrationTest
 
     payload(update_status(@complaint, "RESOLVED"))
 
-    assert_equal 2, @complaint.reload.supports_count
-    assert_equal 2, @complaint.complaint_supports.count
+    assert_equal 1, @complaint.reload.supports_count
+    assert_equal [ @supporter.id ], @complaint.complaint_supports.pluck(:user_id)
   end
 
   test "a failing history write rolls the complaint back too" do

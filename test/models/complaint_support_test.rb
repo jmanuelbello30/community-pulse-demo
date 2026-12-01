@@ -30,10 +30,12 @@ class ComplaintSupportTest < ActiveSupport::TestCase
     assert_includes duplicate.errors[:user_id], "has already been taken"
   end
 
-  test "the author can also support the complaint once" do
-    create_complaint_support(complaint: @complaint, user: @author)
-
-    assert_not ComplaintSupport.new(complaint: @complaint, user: @author).valid?
+  test "the author cannot support their complaint" do
+    support = ComplaintSupport.new(complaint_id: @complaint.id, user_id: @author.id)
+    assert_no_difference "ComplaintSupport.count" do
+      assert_not support.save
+    end
+    assert support.errors.of_kind?(:user, :own_complaint)
   end
 
   test "the same user can support different complaints" do
@@ -45,7 +47,7 @@ class ComplaintSupportTest < ActiveSupport::TestCase
 
   test "different users can support the same complaint" do
     assert create_complaint_support(complaint: @complaint, user: @neighbor).valid?
-    assert create_complaint_support(complaint: @complaint, user: @author).valid?
+    assert create_complaint_support(complaint: @complaint, user: create_user(building: @building)).valid?
   end
 
   test "supporter must belong to the complaint's community" do
@@ -56,9 +58,9 @@ class ComplaintSupportTest < ActiveSupport::TestCase
   end
 
   test "an outsider can support a complaint of their own community" do
-    own_complaint = create_complaint(user: @outsider)
+    own_community_complaint = create_complaint(user: create_user(building: @other_building))
 
-    assert create_complaint_support(complaint: own_complaint, user: @outsider).valid?
+    assert create_complaint_support(complaint: own_community_complaint, user: @outsider).valid?
   end
 
   test "rejected support is not persisted" do

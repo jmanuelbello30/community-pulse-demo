@@ -71,7 +71,7 @@ class ComplaintReport
     end
   end
 
-  # Complaints with the most supports first (author included in each count);
+  # Complaints with the most supports first (author excluded from each count);
   # ties go to the newest, then the highest id.
   def top_complaints
     @top_complaints ||= scope

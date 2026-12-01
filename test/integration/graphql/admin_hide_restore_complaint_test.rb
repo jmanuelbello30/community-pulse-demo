@@ -26,11 +26,11 @@ class GraphqlAdminHideRestoreComplaintTest < ActionDispatch::IntegrationTest
     assert_equal({ "name" => "Ada Admin" }, result["hiddenBy"])
     assert_not_nil result["hiddenAt"]
     assert_equal "IN_REVIEW", result["status"]
-    assert_equal 2, result["supportsCount"]
+    assert_equal 1, result["supportsCount"]
     complaint = @complaint.reload
     assert_equal [ @admin.id, "Duplicate of another report" ], [ complaint.hidden_by_id, complaint.hidden_reason ]
     assert_not_nil complaint.hidden_at
-    assert_equal 2, complaint.complaint_supports.count
+    assert_equal [ @supporter.id ], complaint.complaint_supports.pluck(:user_id)
     assert_equal 1, complaint.status_changes.count
   end
 
@@ -95,7 +95,7 @@ class GraphqlAdminHideRestoreComplaintTest < ActionDispatch::IntegrationTest
     assert_nil result["hiddenBy"]
     complaint = @complaint.reload
     assert_equal [ nil, nil, nil ], [ complaint.hidden_at, complaint.hidden_by_id, complaint.hidden_reason ]
-    assert_equal 2, complaint.supports_count
+    assert_equal 1, complaint.supports_count
   end
 
   test "restoring a visible complaint succeeds without changes" do
@@ -134,7 +134,7 @@ class GraphqlAdminHideRestoreComplaintTest < ActionDispatch::IntegrationTest
     restore(@complaint)
     update_status(@complaint, "RESOLVED")
 
-    assert_equal 2, @complaint.reload.supports_count
+    assert_equal 1, @complaint.reload.supports_count
     assert_equal @complaint.complaint_supports.count, @complaint.supports_count
   end
 end

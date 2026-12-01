@@ -33,6 +33,32 @@ module Errors
     )
   end
 
+  def self.own_complaint
+    GraphQL::ExecutionError.new(
+      "No puedes apoyar tu propio reclamo.",
+      extensions: { code: "OWN_COMPLAINT" }
+    )
+  end
+
+  def self.own_complaint_report
+    GraphQL::ExecutionError.new("No puedes denunciar tu propio reclamo.", extensions: { code: "OWN_COMPLAINT" })
+  end
+
+  def self.pending_own_report
+    GraphQL::ExecutionError.new(
+      "No puedes apoyar este reclamo mientras tu denuncia esté pendiente.",
+      extensions: { code: "PENDING_OWN_REPORT" }
+    )
+  end
+
+  def self.report_not_found
+    GraphQL::ExecutionError.new("Denuncia no encontrada.", extensions: { code: "NOT_FOUND" })
+  end
+
+  def self.report_already_resolved
+    GraphQL::ExecutionError.new("La denuncia ya fue resuelta.", extensions: { code: "REPORT_ALREADY_RESOLVED" })
+  end
+
   def self.admin_required
     GraphQL::ExecutionError.new(
       "Solo los administradores pueden consultar esta información.",

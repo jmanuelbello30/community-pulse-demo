@@ -30,8 +30,7 @@ class UsageReport
     @period = period
   end
 
-  # Complaints published (complaint_created events). The author's first support
-  # is part of the publication, not a support.
+  # Complaints published (complaint_created events). Publishing creates no support.
   def publications
     totals.fetch(:publications)
   end

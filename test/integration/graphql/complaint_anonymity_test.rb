@@ -47,6 +47,7 @@ class GraphqlComplaintAnonymityTest < ActionDispatch::IntegrationTest
 
       assert_equal true, node["anonymous"], label
       assert_nil node["author"], "#{label} must not see the author"
+      assert_equal viewer == @author, node["viewerIsAuthor"], label
       assert_equal @title, node["title"]
     end
   end
@@ -57,7 +58,28 @@ class GraphqlComplaintAnonymityTest < ActionDispatch::IntegrationTest
 
       assert_equal true, body.dig("data", "complaint", "anonymous"), label
       assert_nil body.dig("data", "complaint", "author"), "#{label} must not see the author"
+      assert_equal viewer == @author, body.dig("data", "complaint", "viewerIsAuthor"), label
     end
+  end
+
+  test "selecting viewer authorship does not add SQL queries" do
+    query = <<~GRAPHQL
+      query($id: ID!, $includeAuthorship: Boolean!) {
+        complaint(id: $id) { id viewerIsAuthor @include(if: $includeAuthorship) author { name unit } }
+      }
+    GRAPHQL
+    fetch = ->(include_authorship) do
+      graphql_post(query, variables: { id: @anonymous.id.to_s, includeAuthorship: include_authorship }, token: as(@author))
+    end
+    fetch.call(false)
+    baseline = count_queries { fetch.call(false) }
+    with_authorship = count_queries do
+      node = fetch.call(true).dig("data", "complaint")
+      assert_equal true, node["viewerIsAuthor"]
+      assert_nil node["author"]
+    end
+
+    assert_equal baseline, with_authorship
   end
 
   test "no response about an anonymous complaint contains identity data of the author or supporters" do
@@ -97,12 +119,14 @@ class GraphqlComplaintAnonymityTest < ActionDispatch::IntegrationTest
     body = graphql_post(GraphqlHelpers::SUPPORT_COMPLAINT_MUTATION, variables: { complaintId: @anonymous.id.to_s }, token: as(@supporter))
 
     assert_nil body.dig("data", "supportComplaint", "complaint", "author")
-    assert_equal 2, body.dig("data", "supportComplaint", "complaint", "supportsCount")
+    assert_equal 1, body.dig("data", "supportComplaint", "complaint", "supportsCount")
+    assert_equal false, body.dig("data", "supportComplaint", "complaint", "viewerIsAuthor")
     assert_no_identity_in response.body
 
-    # Even the author, supporting again, gets no identity back.
+    # Even the rejection for the author exposes no identity.
     body = graphql_post(GraphqlHelpers::SUPPORT_COMPLAINT_MUTATION, variables: { complaintId: @anonymous.id.to_s }, token: as(@author))
-    assert_nil body.dig("data", "supportComplaint", "complaint", "author")
+    assert_nil body["data"]
+    assert_equal [ "OWN_COMPLAINT" ], error_codes(body)
     assert_no_identity_in response.body
   end
 
@@ -140,7 +164,7 @@ class GraphqlComplaintAnonymityTest < ActionDispatch::IntegrationTest
 
     body = graphql_post(GraphqlHelpers::COMPLAINT_QUERY, variables: { id: @public.id.to_s }, token: as(@bystander))
 
-    assert_equal 2, body.dig("data", "complaint", "supportsCount")
+    assert_equal 1, body.dig("data", "complaint", "supportsCount")
     assert_not_includes response.body, SUPPORTER_NAME
     assert_not_includes response.body, SUPPORTER_UNIT
   end

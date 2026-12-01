@@ -135,8 +135,8 @@ class GraphqlUserSanctionTest < ActionDispatch::IntegrationTest
     assert_sanctioned support_via_graphql(@target.id), "2026-11-20T12:00:00-03:00"
 
     assert_equal before, written_state
-    assert_equal [ @other_resident.id, @resident.id ].sort, ComplaintSupport.where(complaint_id: @target.id).pluck(:user_id).sort
-    assert_equal 2, @target.reload.supports_count
+    assert_equal [ @resident.id ], ComplaintSupport.where(complaint_id: @target.id).pluck(:user_id)
+    assert_equal 1, @target.reload.supports_count
   end
 
   test "a hidden, foreign or missing complaint gives the sanctioned user the same answer as a visible one" do
@@ -370,8 +370,8 @@ class GraphqlUserSanctionTest < ActionDispatch::IntegrationTest
     create_via_graphql
     support_via_graphql(@target.id)
 
-    assert_equal [ 1, 2 ], [ Complaint.find(mine.id).supports_count, @target.reload.supports_count ]
-    assert_equal 2, ComplaintSupport.where(user_id: @resident.id).count
+    assert_equal [ 0, 1 ], [ Complaint.find(mine.id).supports_count, @target.reload.supports_count ]
+    assert_equal [ @target.id ], ComplaintSupport.where(user_id: @resident.id).pluck(:complaint_id)
   end
 
   test "the demo seeds create no sanctions and are idempotent" do

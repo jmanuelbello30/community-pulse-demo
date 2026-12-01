@@ -8,9 +8,6 @@ require_relative "demo_complaints"
 # supports of a demo complaint are created together with it, never afterwards.
 # Only supports_count is reconciled, and only when it differs from the real
 # number of supports. Everything runs in one transaction.
-#
-# The automatic first support and the counter belong to a later increment;
-# here they are written explicitly so the demo data is consistent.
 class DemoData
   # Fictional, local-only password shared by every demo user.
   PASSWORD = "demo-pulse-2026"
@@ -119,20 +116,21 @@ class DemoData
       StatusChange.create!(complaint: complaint, changed_by: admin, from_status: from, to_status: to, created_at: at, updated_at: at)
     end
 
-    support_length = age / (supporters.size + 1)
+    # Leave the creation instant free and preserve the demo timeline.
+    support_length = age / (supporters.size + 2)
     supporters.each_with_index do |user, position|
-      at = created_at + (support_length * position)
+      at = created_at + (support_length * (position + 1))
       ComplaintSupport.create!(complaint: complaint, user: user, created_at: at, updated_at: at)
     end
 
     complaint
   end
 
-  # The author first, then the following residents of the same community.
+  # The following residents of the same community, excluding the author.
   def supporters_for(author, residents, count)
-    raise ArgumentError, "A complaint cannot have #{count} supporters among #{residents.size} residents" if count > residents.size
+    raise ArgumentError, "A complaint cannot have #{count} supporters among #{residents.size - 1} other residents" unless (0...residents.size).cover?(count)
 
-    residents.rotate(residents.index(author)).first(count)
+    residents.rotate(residents.index(author) + 1).first(count)
   end
 
   # Saves only when the stored counter differs from the real number of supports.

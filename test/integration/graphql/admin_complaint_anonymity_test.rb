@@ -107,21 +107,24 @@ class GraphqlAdminComplaintAnonymityTest < ActionDispatch::IntegrationTest
   end
 
   test "administrative list and detail report only the signed in account's support" do
+    Complaint.support!(complaint_id: @anonymous.id, by: @supporter)
     hide(@anonymous)
-    @resident.update!(role: :admin)
-    @tokens[@resident.id] = issue_session(@resident).last
+    [ @resident, @supporter ].each do |resident|
+      resident.update!(role: :admin)
+      @tokens[resident.id] = issue_session(resident).last
+    end
     query = <<~GRAPHQL
       query($id: ID!) {
-        adminComplaint(id: $id) { id viewerHasSupported author { name unit } }
-        adminComplaints(visibility: HIDDEN) { nodes { id viewerHasSupported author { name unit } } }
+        adminComplaint(id: $id) { id viewerIsAuthor viewerHasSupported author { name unit } }
+        adminComplaints(visibility: HIDDEN) { nodes { id viewerIsAuthor viewerHasSupported author { name unit } } }
       }
     GRAPHQL
     id = @anonymous.id.to_s
 
-    { @resident => true, @admin => false }.each do |viewer, supported|
+    [ @resident, @supporter, @admin ].each do |viewer|
       body = gql(query, { id: id }, as: viewer)
       assert_no_identity body, "administrative support status"
-      expected = { "id" => id, "viewerHasSupported" => supported, "author" => nil }
+      expected = { "id" => id, "viewerIsAuthor" => viewer == @resident, "viewerHasSupported" => viewer == @supporter, "author" => nil }
       assert_equal expected, body.dig("data", "adminComplaint")
       assert_equal [ expected ], body.dig("data", "adminComplaints", "nodes")
     end

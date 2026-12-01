@@ -3,7 +3,14 @@ require "test_helper"
 class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
   test "root fields are limited to the real entry points" do
     assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "categories", "complaint", "complaintStats", "complaints", "me", "similarComplaints", "suggestedCategory", "usageStats" ], CommunityPulseSchema.query.fields.keys.sort
-    assert_equal [ "createComplaint", "hideComplaint", "restoreComplaint", "signIn", "signOut", "supportComplaint", "updateComplaintStatus" ], CommunityPulseSchema.mutation.fields.keys.sort
+    assert_equal [ "createComplaint", "hideComplaint", "reportComplaint", "resolveComplaintReport", "restoreComplaint", "signIn", "signOut", "supportComplaint", "updateComplaintStatus" ], CommunityPulseSchema.mutation.fields.keys.sort
+  end
+
+  test "direct page is an optional integer exposed only by complaints" do
+    fields = object_types.flat_map { |type| type.fields.values }.select { |field| field.arguments.key?("page") }
+
+    assert_equal [ "Query.complaints" ], fields.map(&:path)
+    assert_equal "Int", fields.first.arguments.fetch("page").type.to_type_signature
   end
 
   test "User is reachable only from Query.me and SignInPayload.user" do
@@ -20,14 +27,15 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
     assert_equal [ "Category", "Complaint", "ComplaintAuthor" ], reachable.sort
     assert_not_includes reachable, "User"
     assert_not_includes reachable, "ComplaintSupport"
-    assert_equal [ "anonymous", "author", "category", "createdAt", "description", "id", "status", "supportsCount", "title", "viewerHasSupported" ],
+    assert_equal [ "anonymous", "author", "category", "createdAt", "description", "hasPendingReports", "id", "status", "supportsCount", "title", "viewerHasPendingReport", "viewerHasReported", "viewerHasSupported", "viewerIsAuthor" ],
                  Types::ComplaintType.fields.keys.sort
     assert_equal "Boolean!", Types::ComplaintType.fields.fetch("viewerHasSupported").type.to_type_signature
+    assert_equal "Boolean!", Types::ComplaintType.fields.fetch("viewerIsAuthor").type.to_type_signature
     assert_equal [ "name", "unit" ], Types::ComplaintAuthorType.fields.keys.sort
   end
 
   test "complaint mutation payloads expose only the complaint" do
-    [ "CreateComplaintPayload", "SupportComplaintPayload" ].each do |payload|
+    [ "CreateComplaintPayload", "SupportComplaintPayload", "ReportComplaintPayload" ].each do |payload|
       body = graphql_post("query { __type(name: \"#{payload}\") { fields { name } } }")
 
       assert_equal [ "complaint" ], body.dig("data", "__type", "fields").map { |field| field["name"] }
@@ -55,7 +63,7 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
     admin_mutations = CommunityPulseSchema.mutation.fields.values.select(&:admin_only?).map(&:graphql_name)
 
     assert_equal [ "adminComplaint", "adminComplaints", "assemblyReport", "complaintStats", "usageStats" ], admin_only.sort
-    assert_equal [ "hideComplaint", "restoreComplaint", "updateComplaintStatus" ], admin_mutations.sort
+    assert_equal [ "hideComplaint", "resolveComplaintReport", "restoreComplaint", "updateComplaintStatus" ], admin_mutations.sort
   end
 
   test "administrative types add the hiding data and reach no User or supporter" do
@@ -69,7 +77,7 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
     end
     assert_equal [ "hidden", "hiddenAt", "hiddenBy", "hiddenReason", "resolvedAt" ],
                  (Types::AdminComplaintType.fields.keys - Types::ComplaintType.fields.keys).sort
-    assert_equal [ "statusHistory" ], (Types::AdminComplaintDetailType.fields.keys - Types::AdminComplaintType.fields.keys)
+    assert_equal [ "reports", "statusHistory" ], (Types::AdminComplaintDetailType.fields.keys - Types::AdminComplaintType.fields.keys).sort
     assert_equal [ "name" ], Types::ComplaintActorType.fields.keys
     assert_equal [ "changedBy", "createdAt", "fromStatus", "id", "note", "toStatus" ], Types::AdminStatusChangeType.fields.keys.sort
     assert_not_includes Types::ComplaintType.fields.keys, "hiddenAt"
@@ -94,8 +102,28 @@ class GraphqlSchemaSurfaceTest < ActionDispatch::IntegrationTest
       assert_not_includes reachable, "Complaint"
       assert_not_includes reachable, "ComplaintSupport"
     end
-    assert_equal [ "affectedCount", "anonymous", "category", "createdAt", "id", "status", "title" ],
+    assert_equal [ "affectedCount", "anonymous", "category", "createdAt", "hasPendingReports", "id", "status", "title" ],
                  Types::RankedComplaintType.fields.keys.sort
+  end
+
+  test "complaint report contract exposes no identities or extra mutation inputs" do
+    mutations = CommunityPulseSchema.mutation.fields
+    assert_equal({ "complaintId" => "ID!", "reason" => "ComplaintFlagReason!" }, mutations.fetch("reportComplaint").arguments.transform_values { |a| a.type.to_type_signature })
+    resolve = mutations.fetch("resolveComplaintReport")
+    assert_equal({ "reportId" => "ID!", "decision" => "ComplaintReportDecision!" }, resolve.arguments.transform_values { |a| a.type.to_type_signature })
+    assert_equal({ "report" => "ComplaintReport!", "complaint" => "AdminComplaint!" }, resolve.type.unwrap.fields.transform_values { |f| f.type.to_type_signature })
+    [ Types::ComplaintType, Types::RankedComplaintType, Types::AdminComplaintType ].each do |type|
+      assert_equal "Boolean!", type.fields.fetch("hasPendingReports").type.to_type_signature
+    end
+    assert_equal "Boolean!", Types::ComplaintType.fields.fetch("viewerHasReported").type.to_type_signature
+    assert_equal "Boolean!", Types::ComplaintType.fields.fetch("viewerHasPendingReport").type.to_type_signature
+    assert_equal "Boolean", CommunityPulseSchema.query.fields.fetch("adminComplaints").arguments.fetch("hasPendingReports").type.to_type_signature
+    reports = Types::AdminComplaintDetailType.fields.fetch("reports")
+    assert_equal %w[after before first last], reports.arguments.keys.sort
+    assert_equal %w[createdAt id reason resolvedAt status], Types::ComplaintReportType.fields.keys.sort
+    assert_equal %w[INAPPROPRIATE_LANGUAGE MISUSE], Types::ComplaintFlagReasonEnum.values.keys.sort
+    assert_equal %w[DISMISSED PENDING UPHELD], Types::ComplaintReportStatusEnum.values.keys.sort
+    assert_equal %w[DISMISS UPHOLD_AND_HIDE], Types::ComplaintReportDecisionEnum.values.keys.sort
   end
 
   test "report arguments are limited to the period and the ranking size" do

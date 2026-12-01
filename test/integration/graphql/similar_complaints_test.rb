@@ -207,6 +207,7 @@ class GraphqlSimilarComplaintsTest < ActionDispatch::IntegrationTest
 
       assert_nil body["errors"]
       assert_equal [], body.dig("data", "similarComplaints", "nodes")
+      assert_equal [ 0, nil, nil ], body.dig("data", "similarComplaints").values_at("totalCount", "rangeStart", "rangeEnd")
       assert_equal false, page_info(body)["hasNextPage"]
       assert_equal false, page_info(body)["hasPreviousPage"]
     end
@@ -260,6 +261,7 @@ class GraphqlSimilarComplaintsTest < ActionDispatch::IntegrationTest
 
     tail = similar("fuga de agua", last: 20)
     assert_equal expected.last(20), ids(tail)
+    assert_equal [ 100, 81, 100 ], tail.dig("data", "similarComplaints").values_at("totalCount", "rangeStart", "rangeEnd")
     assert_equal false, page_info(tail)["hasNextPage"]
   end
 
@@ -279,7 +281,8 @@ class GraphqlSimilarComplaintsTest < ActionDispatch::IntegrationTest
   end
 
   test "similar complaints batch viewer support only when selected" do
-    supported = create_published_complaint(user: @resident, category: @category, title: "Fuga de agua")
+    supported = make("Fuga de agua", user: create_user(building: @building))
+    Complaint.support!(complaint_id: supported.id, by: @resident)
     5.times { make("Fuga de agua") }
     query = <<~GRAPHQL
       query($first: Int!, $includeSupport: Boolean!) {

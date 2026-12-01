@@ -45,7 +45,7 @@ class GraphqlUsageEventsTest < ActionDispatch::IntegrationTest
     event = UsageEvent.sole
     assert_equal({}, event.metadata)
     assert_equal SANTIAGO.local(2026, 11, 17), event.created_at, "the day, not the instant"
-    assert_equal 1, body.dig("data", "createComplaint", "complaint", "supportsCount"), "the first support is part of the publication"
+    assert_equal 0, body.dig("data", "createComplaint", "complaint", "supportsCount")
   end
 
   test "an anonymous publication records the same event and no reference to the complaint" do
@@ -55,12 +55,6 @@ class GraphqlUsageEventsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ "complaint_created", @resident.id, @building.id ] ], events
     assert_equal({}, UsageEvent.sole.metadata)
     assert_equal [], UsageEvent.column_names & %w[complaint_id]
-  end
-
-  test "the author's first support is not a complaint_supported event" do
-    create_via_graphql
-
-    assert_equal [ "complaint_created" ], UsageEvent.pluck(:event_type)
   end
 
   test "creating two complaints records two events: createComplaint is not idempotent" do
@@ -75,8 +69,8 @@ class GraphqlUsageEventsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ "complaint_supported", @supporter.id, @building.id ] ], events
 
     assert_no_events { assert_nil support_via_graphql(@target)["errors"] }
-    assert_no_events { assert_nil support_via_graphql(@target, @resident)["errors"] } # the author repeats the initial support
-    assert_equal 2, @target.reload.supports_count
+    assert_no_events { assert_equal [ "OWN_COMPLAINT" ], error_codes(support_via_graphql(@target, @resident)) }
+    assert_equal 1, @target.reload.supports_count
   end
 
   test "a support to an anonymous complaint records no link with it" do
@@ -181,7 +175,7 @@ class GraphqlUsageEventsTest < ActionDispatch::IntegrationTest
 
     assert_nil error.cause
     assert_equal before, [ Complaint.count, ComplaintSupport.count, Complaint.sum(:supports_count), StatusChange.count ]
-    assert_equal 1, @target.reload.supports_count
+    assert_equal 0, @target.reload.supports_count
     assert_empty ComplaintSupport.where(user_id: @supporter.id)
   end
 

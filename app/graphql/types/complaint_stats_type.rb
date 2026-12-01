@@ -8,7 +8,7 @@ module Types
     field :period, Types::ReportPeriodType, null: false
     field :total_complaints, Integer, null: false, description: "Number of complaints."
     field :supports_sum, Integer, null: false,
-      description: "Sum of supports across complaints. A resident supporting several complaints counts once per complaint: this is not a unique-resident count."
+      description: "Sum of supports across complaints, excluding their authors. A supporter counts once per supported complaint, not once overall."
     field :by_status, [ Types::StatusCountType ], null: false, method: :status_counts,
       description: "The four statuses, zeros included. Current status of the complaints created in the period."
     field :by_category, [ Types::CategoryCountType ], null: false, method: :category_counts,

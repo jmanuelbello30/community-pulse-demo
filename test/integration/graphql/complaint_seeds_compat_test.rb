@@ -105,14 +105,15 @@ class GraphqlComplaintSeedsCompatTest < ActionDispatch::IntegrationTest
     assert_all_counters_match_supports
   end
 
-  test "supporting the demo complaint of its own author is idempotent" do
+  test "supporting an own demo complaint is rejected" do
     own = Complaint.visible_in(@torres.id).find_by!(user_id: @resident.id)
 
-    assert own.complaint_supports.exists?(user_id: @resident.id), "the seeds make the author the first supporter"
+    assert_not own.complaint_supports.exists?(user_id: @resident.id)
     assert_no_difference [ "ComplaintSupport.count", "Complaint.sum(:supports_count)" ] do
       body = graphql_post(GraphqlHelpers::SUPPORT_COMPLAINT_MUTATION, variables: { complaintId: own.id.to_s }, token: sign_in_token(@resident))
 
-      assert_nil body["errors"]
+      assert_nil body["data"]
+      assert_equal [ "OWN_COMPLAINT" ], error_codes(body)
     end
   end
 
@@ -130,7 +131,7 @@ class GraphqlComplaintSeedsCompatTest < ActionDispatch::IntegrationTest
 
     Rails.application.load_seed
 
-    assert_equal 2, Complaint.find(created["id"]).supports_count
+    assert_equal 1, Complaint.find(created["id"]).supports_count
     assert_equal snapshot, Complaint.order(:id).pluck(:id, :supports_count, :updated_at)
     assert_all_counters_match_supports
   end

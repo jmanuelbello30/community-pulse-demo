@@ -2,7 +2,7 @@
 
 module Mutations
   class CreateComplaint < BaseMutation
-    description "Creates a complaint with the author's first support. Residents only. " \
+    description "Creates a complaint with zero supports. Residents only. " \
                 "Rejected with INAPPROPRIATE_LANGUAGE when the text contains a listed expression and with " \
                 "DAILY_LIMIT_REACHED after 3 complaints in a day (America/Santiago). A user under a temporary " \
                 "sanction gets USER_SANCTIONED; the third rejection inside 7 days activates it and reports its " \

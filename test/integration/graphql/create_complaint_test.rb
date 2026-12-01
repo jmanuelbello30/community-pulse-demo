@@ -30,10 +30,12 @@ class GraphqlCreateComplaintTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "creates a complaint with the author's first support" do
+  test "creates a complaint without any supports" do
     body = nil
-    assert_difference [ "Complaint.count", "ComplaintSupport.count" ], 1 do
-      body = create_complaint_via_graphql
+    assert_difference "Complaint.count", 1 do
+      assert_no_difference "ComplaintSupport.count" do
+        body = create_complaint_via_graphql
+      end
     end
 
     assert_response :ok
@@ -43,7 +45,8 @@ class GraphqlCreateComplaintTest < ActionDispatch::IntegrationTest
     assert_equal "The lobby floor is wet", payload["description"]
     assert_equal "NEW", payload["status"]
     assert_equal false, payload["anonymous"]
-    assert_equal 1, payload["supportsCount"]
+    assert_equal 0, payload["supportsCount"]
+    assert_equal true, payload["viewerIsAuthor"]
     assert_equal({ "id" => @category.id.to_s, "name" => @category.name, "slug" => @category.slug }, payload["category"])
     assert_equal({ "name" => "Zoilo Quintanilla", "unit" => "PH-777" }, payload["author"])
 
@@ -51,8 +54,8 @@ class GraphqlCreateComplaintTest < ActionDispatch::IntegrationTest
     assert_equal @resident.id, complaint.user_id
     assert_equal @building.id, complaint.building_id
     assert complaint.status_new?
-    assert_equal 1, complaint.supports_count
-    assert_equal [ @resident.id ], complaint.complaint_supports.pluck(:user_id)
+    assert_equal 0, complaint.supports_count
+    assert_empty complaint.complaint_supports
   end
 
   test "anonymous complaints keep their author in the database and hide it in the response" do
@@ -62,8 +65,9 @@ class GraphqlCreateComplaintTest < ActionDispatch::IntegrationTest
     payload = body.dig("data", "createComplaint", "complaint")
     assert_equal true, payload["anonymous"]
     assert_nil payload["author"]
-    assert_equal true, payload["viewerHasSupported"]
-    assert_equal 1, payload["supportsCount"]
+    assert_equal true, payload["viewerIsAuthor"]
+    assert_equal false, payload["viewerHasSupported"]
+    assert_equal 0, payload["supportsCount"]
     assert_equal @resident.id, Complaint.find(payload["id"]).user_id
     %w[Zoilo Quintanilla PH-777 zoilo@example.com].each { |identity| assert_not_includes response.body, identity }
   end
@@ -146,30 +150,6 @@ class GraphqlCreateComplaintTest < ActionDispatch::IntegrationTest
         assert_nil body["data"]
         assert_match(/doesn't accept argument '#{name}'/, body["errors"].first["message"])
       end
-    end
-  end
-
-  test "rolls everything back when the first support cannot be written" do
-    ComplaintSupport.define_singleton_method(:create!) { |*, **| raise "forced support failure" }
-
-    begin
-      assert_nothing_written do
-        assert_raises(RuntimeError) { create_complaint_via_graphql }
-      end
-    ensure
-      ComplaintSupport.singleton_class.send(:remove_method, :create!)
-    end
-  end
-
-  test "rolls everything back when the counter update fails" do
-    Complaint.define_singleton_method(:update_counters) { |*| raise "forced counter failure" }
-
-    begin
-      assert_nothing_written do
-        assert_raises(RuntimeError) { create_complaint_via_graphql }
-      end
-    ensure
-      Complaint.singleton_class.send(:remove_method, :update_counters)
     end
   end
 

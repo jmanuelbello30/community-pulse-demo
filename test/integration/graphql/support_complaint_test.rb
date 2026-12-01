@@ -34,25 +34,25 @@ class GraphqlSupportComplaintTest < ActionDispatch::IntegrationTest
   end
 
   test "support status belongs to the viewer and detail reflects a recorded support" do
-    detail = "query($id: ID!) { complaint(id: $id) { id supportsCount viewerHasSupported } }"
+    detail = "query($id: ID!) { complaint(id: $id) { id supportsCount viewerHasSupported viewerIsAuthor } }"
     query_detail = ->(user) do
       result = graphql_post(detail, variables: { id: @complaint.id.to_s }, token: @tokens.fetch(user.id))
       assert_nil result["errors"]
       result.dig("data", "complaint")
     end
 
-    expected = { "id" => @complaint.id.to_s, "supportsCount" => 1 }
-    assert_equal expected.merge("viewerHasSupported" => true), query_detail.call(@author)
-    assert_equal expected.merge("viewerHasSupported" => false), query_detail.call(@neighbor)
+    expected = { "id" => @complaint.id.to_s, "supportsCount" => 0, "viewerHasSupported" => false }
+    assert_equal expected.merge("viewerIsAuthor" => true), query_detail.call(@author)
+    assert_equal expected.merge("viewerIsAuthor" => false), query_detail.call(@neighbor)
 
     body = support_via_graphql(@complaint.id)
 
     assert_response :ok
     assert_nil body["errors"]
-    supported = expected.merge("supportsCount" => 2, "viewerHasSupported" => true)
+    supported = expected.merge("supportsCount" => 1, "viewerHasSupported" => true, "viewerIsAuthor" => false)
     assert_equal supported, body.dig("data", "supportComplaint", "complaint").slice(*supported.keys)
     assert_equal supported, query_detail.call(@neighbor)
-    assert_supports_unchanged(@complaint, 2)
+    assert_supports_unchanged(@complaint, 1)
     assert ComplaintSupport.exists?(complaint_id: @complaint.id, user_id: @neighbor.id)
   end
 
@@ -64,21 +64,34 @@ class GraphqlSupportComplaintTest < ActionDispatch::IntegrationTest
         body = support_via_graphql(@complaint.id)
 
         assert_nil body["errors"]
-        assert_equal 2, body.dig("data", "supportComplaint", "complaint", "supportsCount")
+        assert_equal 1, body.dig("data", "supportComplaint", "complaint", "supportsCount")
         assert_equal true, body.dig("data", "supportComplaint", "complaint", "viewerHasSupported")
       end
     end
-    assert_supports_unchanged(@complaint, 2)
+    assert_supports_unchanged(@complaint, 1)
   end
 
-  test "the author already counts as the first support and cannot add another" do
-    assert_no_difference "ComplaintSupport.count" do
+  test "rejects the author's support without writing a support or usage event" do
+    assert_no_difference [ "ComplaintSupport.count", "UsageEvent.count" ] do
       body = support_via_graphql(@complaint.id, user: @author)
 
-      assert_nil body["errors"]
-      assert_equal 1, body.dig("data", "supportComplaint", "complaint", "supportsCount")
+      assert_response :ok
+      assert_nil body["data"]
+      assert_equal [ "OWN_COMPLAINT" ], error_codes(body)
+      assert_equal "No puedes apoyar tu propio reclamo.", body.dig("errors", 0, "message")
     end
-    assert_supports_unchanged(@complaint, 1)
+    assert_supports_unchanged(@complaint, 0)
+  end
+
+  test "malformed ID, sanction and visibility take precedence over authorship" do
+    hide(@complaint)
+    assert_equal [ "NOT_FOUND" ], error_codes(support_via_graphql(@complaint.id, user: @author))
+
+    Complaint.restore!(complaint_id: @complaint.id, by: @admin)
+    create_user_sanction(user: @author)
+    assert_equal [ "USER_SANCTIONED" ], error_codes(support_via_graphql(@complaint.id, user: @author))
+    assert_equal [ "NOT_FOUND" ], error_codes(support_via_graphql("#{@complaint.id}abc", user: @author))
+    assert_supports_unchanged(@complaint, 0)
   end
 
   test "administrators cannot support, even complaints that do not exist" do
@@ -89,7 +102,7 @@ class GraphqlSupportComplaintTest < ActionDispatch::IntegrationTest
       assert_nil body["data"]
       assert_equal [ "FORBIDDEN" ], error_codes(body)
     end
-    assert_supports_unchanged(@complaint, 1)
+    assert_supports_unchanged(@complaint, 0)
   end
 
   test "unknown, hidden, other-community and malformed IDs all produce the same not found result" do
@@ -119,14 +132,14 @@ class GraphqlSupportComplaintTest < ActionDispatch::IntegrationTest
       assert_equal reference, body, "#{label} should be indistinguishable from an unknown complaint"
     end
 
-    assert_supports_unchanged(@complaint, 1)
-    assert_supports_unchanged(hidden, 1)
+    assert_supports_unchanged(@complaint, 0)
+    assert_supports_unchanged(hidden, 0)
   end
 
   test "a malformed ID never supports the complaint whose number it starts with" do
     support_via_graphql("#{@complaint.id}abc")
 
-    assert_supports_unchanged(@complaint, 1)
+    assert_supports_unchanged(@complaint, 0)
   end
 
   test "supports of different residents accumulate" do
@@ -136,7 +149,7 @@ class GraphqlSupportComplaintTest < ActionDispatch::IntegrationTest
     support_via_graphql(@complaint.id)
     support_via_graphql(@complaint.id, user: other)
 
-    assert_supports_unchanged(@complaint, 3)
+    assert_supports_unchanged(@complaint, 2)
   end
 
   test "rolls back the support when the counter update fails" do
@@ -148,6 +161,6 @@ class GraphqlSupportComplaintTest < ActionDispatch::IntegrationTest
       Complaint.singleton_class.send(:remove_method, :update_counters)
     end
 
-    assert_supports_unchanged(@complaint, 1)
+    assert_supports_unchanged(@complaint, 0)
   end
 end

@@ -295,7 +295,7 @@ class ComplaintTest < ActiveSupport::TestCase
 
   # --- open_for! -------------------------------------------------------------
 
-  test "open_for! creates the complaint and the author's first support" do
+  test "open_for! creates the complaint with zero supports" do
     complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water in the lobby")
 
     assert complaint.persisted?
@@ -303,8 +303,8 @@ class ComplaintTest < ActiveSupport::TestCase
     assert_equal @resident, complaint.user
     assert complaint.status_new?
     assert_equal false, complaint.anonymous
-    assert_equal 1, complaint.supports_count
-    assert_equal [ @resident.id ], complaint.complaint_supports.pluck(:user_id)
+    assert_equal 0, complaint.supports_count
+    assert_empty complaint.complaint_supports
   end
 
   test "open_for! stores anonymous complaints with their real author" do
@@ -319,30 +319,6 @@ class ComplaintTest < ActiveSupport::TestCase
       assert_raises(ActiveRecord::RecordInvalid) do
         Complaint.open_for!(author: @resident, category: @category, title: "", description: "Water")
       end
-    end
-  end
-
-  test "open_for! rolls back the complaint when the support cannot be written" do
-    fail_next_support_write do
-      assert_no_difference [ "Complaint.count", "ComplaintSupport.count" ] do
-        assert_raises(RuntimeError) do
-          Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
-        end
-      end
-    end
-  end
-
-  test "open_for! rolls back the complaint and the support when the counter update fails" do
-    Complaint.define_singleton_method(:update_counters) { |*| raise "forced counter failure" }
-
-    begin
-      assert_no_difference [ "Complaint.count", "ComplaintSupport.count" ] do
-        assert_raises(RuntimeError) do
-          Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
-        end
-      end
-    ensure
-      Complaint.singleton_class.send(:remove_method, :update_counters)
     end
   end
 
@@ -365,25 +341,31 @@ class ComplaintTest < ActiveSupport::TestCase
 
     result = Complaint.support!(complaint_id: complaint.id, by: neighbor)
 
-    assert_equal 2, result.supports_count
-    assert_equal 2, ComplaintSupport.where(complaint_id: complaint.id).count
-    assert_equal 2, complaint.reload.supports_count
+    assert_equal 1, result.supports_count
+    assert_equal 1, ComplaintSupport.where(complaint_id: complaint.id).count
+    assert_equal 1, complaint.reload.supports_count
   end
 
-  test "support! is idempotent, also for the author" do
+  test "support! rejects the author without recording a support or event" do
+    complaint = create_complaint(user: @resident, category: @category)
+
+    assert_no_difference [ "ComplaintSupport.count", "UsageEvent.count" ] do
+      assert_raises(Complaint::OwnComplaintError) { Complaint.support!(complaint_id: complaint.id, by: @resident) }
+    end
+    assert_equal 0, complaint.reload.supports_count
+  end
+
+  test "support! is idempotent for a supporter" do
     complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
     neighbor = create_user(building: @building)
 
-    assert_no_difference "ComplaintSupport.count" do
-      2.times { Complaint.support!(complaint_id: complaint.id, by: @resident) }
-    end
     assert_difference "ComplaintSupport.count", 1 do
       Complaint.support!(complaint_id: complaint.id, by: neighbor)
     end
     assert_no_difference "ComplaintSupport.count" do
       Complaint.support!(complaint_id: complaint.id, by: neighbor)
     end
-    assert_equal 2, complaint.reload.supports_count
+    assert_equal 1, complaint.reload.supports_count
   end
 
   test "support! reports hidden, foreign, unknown and non-integer ids as not found" do
@@ -396,15 +378,15 @@ class ComplaintTest < ActiveSupport::TestCase
     assert_raises(ActiveRecord::RecordNotFound) { Complaint.support!(complaint_id: complaint.id, by: @outsider) }
     assert_raises(ActiveRecord::RecordNotFound) { Complaint.support!(complaint_id: 0, by: neighbor) }
     assert_raises(ActiveRecord::RecordNotFound) { Complaint.support!(complaint_id: complaint.id.to_s, by: neighbor) }
-    assert_equal 1, complaint.reload.supports_count
-    assert_equal 1, hidden.reload.supports_count
+    assert_equal 0, complaint.reload.supports_count
+    assert_equal 0, hidden.reload.supports_count
   end
 
   test "support! only accepts residents" do
     complaint = Complaint.open_for!(author: @resident, category: @category, title: "Leak", description: "Water")
 
     assert_raises(Complaint::ResidentRequiredError) { Complaint.support!(complaint_id: complaint.id, by: @admin) }
-    assert_equal 1, complaint.reload.supports_count
+    assert_equal 0, complaint.reload.supports_count
   end
 
   test "support! leaves the counter untouched when the support cannot be written" do
@@ -415,8 +397,8 @@ class ComplaintTest < ActiveSupport::TestCase
       assert_raises(RuntimeError) { Complaint.support!(complaint_id: complaint.id, by: neighbor) }
     end
 
-    assert_equal 1, complaint.reload.supports_count
-    assert_equal 1, ComplaintSupport.where(complaint_id: complaint.id).count
+    assert_equal 0, complaint.reload.supports_count
+    assert_equal 0, ComplaintSupport.where(complaint_id: complaint.id).count
   end
 
   test "add_support_from! is private so every write goes through the public methods" do

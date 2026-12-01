@@ -124,17 +124,21 @@ class DemoSeedsTest < ActiveSupport::TestCase
     assert_equal 0, Complaint.where.not(building_id: demo_buildings.select(:id)).count
   end
 
-  test "creates unique supports only from residents and includes the author once" do
+  test "creates the demo supports in resident order without the author" do
     run_seeds
 
     assert_equal 0, ComplaintSupport.joins(:user).where(users: { role: User.roles[:admin] }).count
     assert_empty ComplaintSupport.group(:complaint_id, :user_id).having("COUNT(*) > 1").count
 
-    Complaint.includes(:user).find_each do |complaint|
-      residents = User.resident.where(building_id: complaint.building_id).count
-      assert_equal 1, complaint.complaint_supports.where(user_id: complaint.user_id).count
-      assert_equal complaint.user_id, complaint.complaint_supports.order(:id).first.user_id
-      assert_operator complaint.complaint_supports.count, :<=, residents
+    DemoData::COMPLAINTS.each do |building_key, rows|
+      building = Building.find_by!(name: DemoData::BUILDINGS.fetch(building_key))
+      resident_ids = building.users.resident.order(:id).ids
+      rows.each_with_index do |row, index|
+        complaint = building.complaints.find_by!(title: row.fetch(:title))
+        expected = (1..row.fetch(:supports)).map { |offset| resident_ids[(index + offset) % resident_ids.size] }
+        assert_equal expected, complaint.complaint_supports.order(:id).pluck(:user_id)
+        assert_not_includes expected, complaint.user_id
+      end
     end
   end
 
@@ -146,7 +150,7 @@ class DemoSeedsTest < ActiveSupport::TestCase
       .having("complaints.supports_count <> COUNT(complaint_supports.id)")
       .count
     assert_empty mismatched
-    assert_operator Complaint.minimum(:supports_count), :>=, 1
+    assert_equal 0, Complaint.minimum(:supports_count)
   end
 
   test "creates the status history up to the initial demo status" do
@@ -238,7 +242,8 @@ class DemoSeedsTest < ActiveSupport::TestCase
     run_seeds
     complaint = demo_complaints.find_by!(title: "Fuga de agua en el estacionamiento B")
     untouched = demo_complaints.where.not(id: complaint.id).order(:id).pluck(:id, :updated_at, :supports_count)
-    extra_resident = User.resident.where(building_id: complaint.building_id).where.not(id: complaint.complaint_supports.select(:user_id)).first
+    extra_resident = User.resident.where(building_id: complaint.building_id)
+      .where.not(id: complaint.user_id).where.not(id: complaint.complaint_supports.select(:user_id)).first
     assert_not_nil extra_resident, "the demo complaint should have a resident without support"
 
     admin = complaint.building.users.admin.first

@@ -48,8 +48,8 @@ class GraphqlComplaintStatsTest < ActionDispatch::IntegrationTest
     ReportPeriod.zone.local(2026, month, day, hour, minute, second)
   end
 
-  # Creates a complaint through the domain method (author first support
-  # included) and then places it at +at+ with the wanted status.
+  # Creates a complaint and any requested supports through the domain methods,
+  # then places it at +at+ with the wanted status.
   def make(author: @author, category: @noise, at: local(10), anonymous: false, supporters: [], status: nil,
            title: "Complaint #{SecureRandom.hex(3)}")
     complaint = Complaint.open_for!(author: author, category: category, title: title,
@@ -152,7 +152,7 @@ class GraphqlComplaintStatsTest < ActionDispatch::IntegrationTest
     data = data_of(stats(@admin, **WINDOW))
 
     assert_equal 1, data["totalComplaints"]
-    assert_equal 1, data["supportsSum"]
+    assert_equal 0, data["supportsSum"]
     assert_equal({ "NEW" => 1, "IN_REVIEW" => 0, "IN_PROGRESS" => 0, "RESOLVED" => 0 }, counts_by(data["byStatus"], "status"))
     assert_equal 0, counts_by(data["byCategory"], "category")["Gardens"]
     assert_equal 1, data["weekly"].sum { |week| week["count"] }
@@ -188,8 +188,8 @@ class GraphqlComplaintStatsTest < ActionDispatch::IntegrationTest
     data = data_of(stats(@admin, **WINDOW))
 
     assert_equal 3, data["totalComplaints"]
-    assert_equal 4 + 2 + 1, data["supportsSum"]
-    assert_equal({ first.id.to_s => 4, second.id.to_s => 2 }, data["topComplaints"].first(2).to_h { |row| [ row["id"], row["affectedCount"] ] })
+    assert_equal 3 + 1, data["supportsSum"]
+    assert_equal({ first.id.to_s => 3, second.id.to_s => 1 }, data["topComplaints"].first(2).to_h { |row| [ row["id"], row["affectedCount"] ] })
     assert_equal 3, counts_by(data["byStatus"], "status").values.sum
     assert_equal 3, counts_by(data["byCategory"], "category").values.sum
     assert_equal 3, data["weekly"].sum { |week| week["count"] }
@@ -202,7 +202,7 @@ class GraphqlComplaintStatsTest < ActionDispatch::IntegrationTest
     data = data_of(stats(@admin, **WINDOW))
 
     assert_equal 2, data["totalComplaints"]
-    assert_equal 4, data["supportsSum"] # @supporter appears twice, the two authors once each
+    assert_equal 2, data["supportsSum"] # @supporter appears once per complaint; neither author is counted.
   end
 
   test "statuses report the current status of the complaints created in the period" do
@@ -414,7 +414,7 @@ class GraphqlComplaintStatsTest < ActionDispatch::IntegrationTest
 
     assert_equal [ five, newest_three, same_time_second, same_time_first, older_three, one ].map { |c| c.id.to_s },
                  data["topComplaints"].map { |row| row["id"] }
-    assert_equal [ 5, 3, 3, 3, 3, 1 ], data["topComplaints"].map { |row| row["affectedCount"] }
+    assert_equal [ 4, 2, 2, 2, 2, 0 ], data["topComplaints"].map { |row| row["affectedCount"] }
     assert_operator same_time_second.id, :>, same_time_first.id
   end
 

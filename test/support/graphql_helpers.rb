@@ -13,7 +13,7 @@ module GraphqlHelpers
   SIGN_OUT_MUTATION = "mutation { signOut { success } }".freeze
 
   COMPLAINT_FIELDS = <<~GRAPHQL.freeze
-    id title description status anonymous supportsCount createdAt
+    id title description status anonymous supportsCount viewerIsAuthor createdAt
     category { id name slug }
     author { name unit }
   GRAPHQL
@@ -26,13 +26,30 @@ module GraphqlHelpers
   GRAPHQL
   SUPPORT_COMPLAINT_MUTATION = <<~GRAPHQL.freeze
     mutation($complaintId: ID!) {
-      supportComplaint(complaintId: $complaintId) { complaint { #{COMPLAINT_FIELDS} viewerHasSupported } }
+      supportComplaint(complaintId: $complaintId) { complaint { #{COMPLAINT_FIELDS} viewerHasSupported viewerHasPendingReport } }
+    }
+  GRAPHQL
+  REPORT_FIELDS = "id reason status createdAt resolvedAt".freeze
+  REPORT_COMPLAINT_MUTATION = <<~GRAPHQL.freeze
+    mutation($complaintId: ID!, $reason: ComplaintFlagReason!) {
+      reportComplaint(complaintId: $complaintId, reason: $reason) {
+        complaint { #{COMPLAINT_FIELDS} viewerHasReported hasPendingReports viewerHasSupported viewerHasPendingReport }
+      }
+    }
+  GRAPHQL
+  RESOLVE_COMPLAINT_REPORT_MUTATION = <<~GRAPHQL.freeze
+    mutation($reportId: ID!, $decision: ComplaintReportDecision!) {
+      resolveComplaintReport(reportId: $reportId, decision: $decision) {
+        report { #{REPORT_FIELDS} }
+        complaint { id author { name unit } status supportsCount hasPendingReports hidden hiddenAt hiddenBy { name } hiddenReason }
+      }
     }
   GRAPHQL
   COMPLAINT_QUERY = "query($id: ID!) { complaint(id: $id) { #{COMPLAINT_FIELDS} } }".freeze
   COMPLAINTS_QUERY = <<~GRAPHQL.freeze
-    query($categoryId: ID, $status: ComplaintStatus, $first: Int, $after: String, $last: Int, $before: String) {
-      complaints(categoryId: $categoryId, status: $status, first: $first, after: $after, last: $last, before: $before) {
+    query($categoryId: ID, $status: ComplaintStatus, $search: String, $first: Int, $after: String, $last: Int, $before: String, $page: Int) {
+      complaints(categoryId: $categoryId, status: $status, search: $search, first: $first, after: $after, last: $last, before: $before, page: $page) {
+        totalCount rangeStart rangeEnd
         nodes { #{COMPLAINT_FIELDS} }
         pageInfo { hasNextPage hasPreviousPage endCursor startCursor }
       }
@@ -43,6 +60,7 @@ module GraphqlHelpers
   SIMILAR_COMPLAINTS_QUERY = <<~GRAPHQL.freeze
     query($text: String!, $first: Int, $after: String, $last: Int, $before: String) {
       similarComplaints(text: $text, first: $first, after: $after, last: $last, before: $before) {
+        totalCount rangeStart rangeEnd
         nodes { #{COMPLAINT_FIELDS} }
         pageInfo { hasNextPage hasPreviousPage endCursor startCursor }
       }

@@ -25,7 +25,7 @@ class GraphqlUserSanctionConcurrencyTest < ActionDispatch::IntegrationTest
     post_as(@supporter, GraphqlHelpers::SUPPORT_COMPLAINT_MUTATION, { complaintId: @target.id.to_s })
     ComplaintSupport.where(user_id: @supporter.id).delete_all
     UsageEvent.where(user_id: @supporter.id).delete_all
-    Complaint.where(id: @target.id).update_all(supports_count: 1)
+    Complaint.where(id: @target.id).update_all(supports_count: 0)
   end
 
   teardown do
@@ -159,7 +159,7 @@ class GraphqlUserSanctionConcurrencyTest < ActionDispatch::IntegrationTest
 
     assert_equal [ "USER_SANCTIONED" ], codes(body)
     assert_equal 0, committed { ComplaintSupport.where(user_id: @supporter.id).count }
-    assert_equal 1, committed { Complaint.find(@target.id).supports_count }, "the rejected support did not move the counter"
+    assert_equal 0, committed { Complaint.find(@target.id).supports_count }, "the rejected support did not move the counter"
     assert_equal 1, committed { UserSanction.where(user_id: @supporter.id).count }
     assert_not_nil sanction
   end
@@ -180,7 +180,7 @@ class GraphqlUserSanctionConcurrencyTest < ActionDispatch::IntegrationTest
     assert_nil supporter_thread.value["errors"], supporter_thread.value["errors"].inspect
     assert_equal [ "INAPPROPRIATE_LANGUAGE" ], codes(rejecter_thread.value)
     assert_equal 1, committed { ComplaintSupport.where(user_id: @author.id, complaint_id: @target.id).count }, "the support finished before the sanction"
-    assert_equal 2, committed { Complaint.find(@target.id).supports_count }
+    assert_equal 1, committed { Complaint.find(@target.id).supports_count }
     assert_equal 1, committed { UserSanction.where(user_id: @author.id).count }
     assert_equal 3, committed { ModerationIncident.where(user_id: @author.id).count }
   end
@@ -199,7 +199,7 @@ class GraphqlUserSanctionConcurrencyTest < ActionDispatch::IntegrationTest
     end
 
     outcomes.first(residents.size).each { |body| assert_nil body["errors"], body["errors"].inspect }
-    assert_equal 1 + residents.size, committed { Complaint.find(@target.id).supports_count }
+    assert_equal residents.size, committed { Complaint.find(@target.id).supports_count }
     assert_equal committed { Complaint.find(@target.id).supports_count }, committed { ComplaintSupport.where(complaint_id: @target.id).count }
     assert_equal 1, committed { UserSanction.where(user_id: @author.id).count }
   end

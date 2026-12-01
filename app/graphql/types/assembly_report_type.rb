@@ -12,7 +12,8 @@ module Types
     field :status_totals, [ Types::StatusCountType ], null: false, method: :status_counts
     field :categories, [ Types::CategoryCountType ], null: false, method: :category_counts,
       description: "Ordered by number of complaints, zeros included."
-    field :prioritized_complaints, [ Types::RankedComplaintType ], null: false, method: :top_complaints
+    field :prioritized_complaints, [ Types::RankedComplaintType ], null: false, method: :top_complaints,
+      description: "Complaints ordered by supports from residents other than their authors."
 
     def community
       context[:current_user].building

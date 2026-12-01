@@ -12,8 +12,8 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
     @tokens = [ @resident, @admin, @foreign_resident ].to_h { |user| [ user.id, issue_session(user).last ] }
   end
 
-  def open_complaint(author: @resident, category: @water, title: "Leak #{SecureRandom.hex(3)}", **attrs)
-    complaint = Complaint.open_for!(author: author, category: category, title: title, description: "Some detail")
+  def open_complaint(author: @resident, category: @water, title: "Leak #{SecureRandom.hex(3)}", description: "Some detail", **attrs)
+    complaint = Complaint.open_for!(author: author, category: category, title: title, description: description)
     complaint.update!(attrs) if attrs.any?
     complaint
   end
@@ -28,6 +28,15 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
 
   def listed_ids(body)
     body.dig("data", "complaints", "nodes").map { |node| node["id"].to_i }
+  end
+
+  def assert_page(body, ids:, total:, range:)
+    assert_nil body["errors"]
+    assert_equal ids, listed_ids(body)
+    page = body.dig("data", "complaints")
+    assert_equal total, page.fetch("totalCount")
+    assert_equal range, page.values_at("rangeStart", "rangeEnd")
+    page.fetch("pageInfo")
   end
 
   # --- categories --------------------------------------------------------------
@@ -82,6 +91,61 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
     assert_equal [ water_resolved.id ], listed_ids(list(status: "RESOLVED"))
     assert_equal [ water_new.id ], listed_ids(list(categoryId: @water.id.to_s, status: "NEW"))
     assert_equal [], listed_ids(list(categoryId: @lights.id.to_s, status: "RESOLVED"))
+  end
+
+  test "Spanish search matches title and description together and respects all filters" do
+    older = open_complaint(title: "Filtración en el techo", status: :in_review)
+    newer = open_complaint(title: "Problema en el techo", description: "Hay filtraciones", status: :in_review)
+    hide(open_complaint(title: "Filtraciones en el techo", status: :in_review))
+    open_complaint(author: @foreign_resident, title: "Filtraciones en el techo", status: :in_review)
+    open_complaint(author: create_user(building: @building), category: @lights, title: "Filtraciones en el techo", status: :in_review)
+    open_complaint(author: create_user(building: @building), title: "Filtraciones en el techo")
+    open_complaint(author: create_user(building: @building), title: "Filtraciones", status: :in_review)
+
+    filters = { categoryId: @water.id.to_s, status: "IN_REVIEW", search: "  FILTRACIONES techo  " }
+    [ @resident, @admin ].each do |viewer|
+      assert_page list(viewer, **filters), ids: [ newer.id, older.id ], total: 2, range: [ 1, 2 ]
+      assert_page list(viewer, **filters, first: 1, page: 2), ids: [ older.id ], total: 2, range: [ 2, 2 ]
+    end
+  end
+
+  test "blank search adds no filter and nonmatching text has an empty range" do
+    complaint = open_complaint(title: "Ascensor detenido")
+    [ nil, "", "  \t " ].each do |search|
+      assert_page list(search: search), ids: [ complaint.id ], total: 1, range: [ 1, 1 ]
+    end
+    assert_page list(search: "ascensor\0detenido"), ids: [ complaint.id ], total: 1, range: [ 1, 1 ]
+    [ "goteras", "de la", "ascensor' OR '1'='1" ].each do |search|
+      assert_page list(search: search), ids: [], total: 0, range: [ nil, nil ]
+    end
+  end
+
+  test "search reports actual ranges on forward partial and backward pages" do
+    rows = Array.new(5) { create_complaint(user: @resident, category: @water, title: "Ascensor", created_at: 1.day.ago.change(usec: 0)) }
+    newest, second, third, fourth, oldest = rows.reverse.map(&:id)
+    filters = { search: "ascensores" }
+
+    first = assert_page list(**filters, first: 2), ids: [ newest, second ], total: 5, range: [ 1, 2 ]
+    assert_equal [ true, false ], first.values_at("hasNextPage", "hasPreviousPage")
+    middle = assert_page list(**filters, first: 2, after: first.fetch("endCursor")), ids: [ third, fourth ], total: 5, range: [ 3, 4 ]
+    final = assert_page list(**filters, first: 2, after: middle.fetch("endCursor")), ids: [ oldest ], total: 5, range: [ 5, 5 ]
+    assert_equal [ false, true ], final.values_at("hasNextPage", "hasPreviousPage")
+    assert_equal middle, assert_page(list(**filters, last: 2, before: final.fetch("startCursor")), ids: [ third, fourth ], total: 5, range: [ 3, 4 ])
+    assert_page list(**filters, last: 2), ids: [ fourth, oldest ], total: 5, range: [ 4, 5 ]
+  end
+
+  test "stale forward cursor gives an empty range and stale reverse cursor uses existing rows" do
+    older = open_complaint(title: "Ascensor")
+    newer = open_complaint(title: "Ascensor")
+    hide_later = open_complaint(title: "Ascensor")
+    create_complaint(user: @resident, category: @water, title: "Piscina")
+    stale = list.dig("data", "complaints", "pageInfo", "endCursor")
+    hide(hide_later)
+    empty = assert_page list(search: "ascensores", first: 2, after: stale), ids: [], total: 2, range: [ nil, nil ]
+    assert_equal [ false, true, nil, nil ], empty.values_at("hasNextPage", "hasPreviousPage", "startCursor", "endCursor")
+    fresh = assert_page list(search: "ascensores", first: 2), ids: [ newer.id, older.id ], total: 2, range: [ 1, 2 ]
+    reverse = assert_page list(search: "ascensores", last: 2, before: stale), ids: [ newer.id, older.id ], total: 2, range: [ 1, 2 ]
+    assert_equal fresh.values_at("startCursor", "endCursor"), reverse.values_at("startCursor", "endCursor")
   end
 
   test "an unknown or malformed category filter matches nothing" do
@@ -144,10 +208,79 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
     assert_equal expected, seen
   end
 
+  test "direct pages match Relay ranges and cursors and support navigation in both directions" do
+    rows = Array.new(5) { create_complaint(user: @resident, category: @water, created_at: 1.day.ago.change(usec: 0)) }
+    newest, second, third, fourth, oldest = rows.reverse.map(&:id)
+
+    first = assert_page list(page: 1, first: 2), ids: [ newest, second ], total: 5, range: [ 1, 2 ]
+    assert_equal [ true, false ], first.values_at("hasNextPage", "hasPreviousPage")
+    middle = assert_page list(page: 2, first: 2), ids: [ third, fourth ], total: 5, range: [ 3, 4 ]
+    assert_equal [ true, true ], middle.values_at("hasNextPage", "hasPreviousPage")
+    assert_equal list(first: 2, after: first.fetch("endCursor")), list(page: 2, first: 2)
+    body = graphql_post(<<~GRAPHQL, token: @tokens.fetch(@resident.id))
+      { complaints(page: 2, first: 2) { edges { cursor node { id } } } }
+    GRAPHQL
+    assert_nil body["errors"]
+    assert_equal [ [ third.to_s, middle.fetch("startCursor") ], [ fourth.to_s, middle.fetch("endCursor") ] ],
+                 body.dig("data", "complaints", "edges").map { |edge| [ edge.dig("node", "id"), edge.fetch("cursor") ] }
+
+    final = assert_page list(page: 3, first: 2), ids: [ oldest ], total: 5, range: [ 5, 5 ]
+    assert_equal [ false, true ], final.values_at("hasNextPage", "hasPreviousPage")
+    assert_equal list(first: 2, after: middle.fetch("endCursor")), list(page: 3, first: 2)
+    assert_equal list(last: 2, before: middle.fetch("startCursor")), list(page: 1, first: 2)
+  end
+
+  test "direct pages use the default and capped sizes to compute the offset" do
+    ids = Array.new(55) { create_published_complaint(user: @resident, category: @water).id }.reverse
+
+    assert_page list(page: 2), ids: ids[20, 20], total: 55, range: [ 21, 40 ]
+    assert_page list(page: 2, first: nil, after: nil, before: nil, last: nil), ids: ids[20, 20], total: 55, range: [ 21, 40 ]
+    assert_page list(page: 2, first: 500), ids: ids[50, 5], total: 55, range: [ 51, 55 ]
+  end
+
+  test "direct pages outside the result set are empty and keep positional flags" do
+    complaint = open_complaint
+    [ 2, 2_147_483_647 ].each do |page_number|
+      info = assert_page list(page: page_number), ids: [], total: 1, range: [ nil, nil ]
+      assert_equal [ false, true, nil, nil ], info.values_at("hasNextPage", "hasPreviousPage", "startCursor", "endCursor")
+    end
+
+    info = assert_page list(page: 1, search: "ascensor"), ids: [], total: 0, range: [ nil, nil ]
+    assert_equal [ false, false, nil, nil ], info.values_at("hasNextPage", "hasPreviousPage", "startCursor", "endCursor")
+    assert_equal [ complaint.id ], listed_ids(list(page: 1))
+  end
+
+  test "direct pagination rejects nonpositive numbers and non-null Relay conflicts even for count only" do
+    query = <<~GRAPHQL
+      query($page: Int, $first: Int, $after: String, $before: String, $last: Int) {
+        complaints(page: $page, first: $first, after: $after, before: $before, last: $last) { totalCount }
+      }
+    GRAPHQL
+    invalid = [ { page: 0 }, { page: -1 }, { page: 1, first: 0 }, { page: 2, first: -1 },
+                { page: 1, last: 0 }, { page: 1, last: 2 }, { page: 1, after: "" }, { page: 1, before: "" } ]
+    invalid.each do |variables|
+      body = graphql_post(query, variables: variables, token: @tokens.fetch(@resident.id))
+
+      assert_response :ok
+      assert_nil body["data"], "#{variables} should not return data"
+      assert_equal [ "INVALID_PAGINATION" ], error_codes(body), variables.inspect
+    end
+
+    open_complaint
+    body = graphql_post(query, variables: { page: 2, first: 1 }, token: @tokens.fetch(@resident.id))
+    assert_nil body["errors"]
+    assert_equal 1, body.dig("data", "complaints", "totalCount")
+  end
+
   test "zero is a valid empty page" do
     open_complaint
 
-    assert_equal [], listed_ids(list(first: 0))
+    %i[first last].each do |direction|
+      body = list(direction => 0)
+      assert_equal body, list(page: nil, direction => 0, after: "", before: "")
+      page = assert_page body, ids: [], total: 1, range: [ nil, nil ]
+      assert_equal [ nil, nil ], page.values_at("startCursor", "endCursor")
+    end
   end
 
   test "negative page sizes and invalid cursors produce a controlled error" do
@@ -178,11 +311,15 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
   end
 
   test "listing batches viewer support only when selected" do
-    supported = open_complaint
-    7.times { create_complaint(user: @resident, category: @water) }
+    supported = open_complaint(author: create_user(building: @building))
+    Complaint.support!(complaint_id: supported.id, by: @resident)
+    7.times { create_complaint(user: @resident, category: @water, description: "Some detail") }
     query = <<~GRAPHQL
       query($first: Int!, $includeSupport: Boolean!) {
-        complaints(first: $first) { nodes { id viewerHasSupported @include(if: $includeSupport) } }
+        complaints(first: $first, search: "detail") {
+          totalCount rangeStart rangeEnd
+          nodes { id viewerHasSupported @include(if: $includeSupport) }
+        }
       }
     GRAPHQL
 
@@ -204,6 +341,32 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "search text stays out of request and SQL logs for page loads, total count and flag-only queries" do
+    marker = "marcadorprivado"
+    complaint = open_complaint(title: marker)
+    log = StringIO.new
+    logger = ActiveSupport::Logger.new(log)
+    Rails.logger.broadcast_to(logger)
+
+    count = count_queries(matching: /plainto_tsquery/) do
+      assert_page list(search: marker), ids: [ complaint.id ], total: 1, range: [ 1, 1 ]
+      body = graphql_post(<<~GRAPHQL, token: @tokens.fetch(@resident.id))
+        { complaints(first: 1, search: "#{marker}") { pageInfo { hasNextPage } } }
+      GRAPHQL
+      assert_nil body["errors"]
+      assert_equal false, body.dig("data", "complaints", "pageInfo", "hasNextPage")
+    end
+
+    assert_equal 3, count
+    assert_match(/Parameters:.*\[FILTERED\]/, log.string)
+    assert_not_includes log.string, "plainto_tsquery"
+    list
+    assert_includes log.string, "Complaint Load"
+    assert_not_includes log.string, marker
+  ensure
+    Rails.logger.stop_broadcasting_to(logger) if logger
+  end
+
   # --- detail ------------------------------------------------------------------
 
   test "complaint requires authentication" do
@@ -218,7 +381,7 @@ class GraphqlComplaintQueriesTest < ActionDispatch::IntegrationTest
 
       assert_nil body["errors"]
       assert_equal "Broken lamp", body.dig("data", "complaint", "title")
-      assert_equal 1, body.dig("data", "complaint", "supportsCount")
+      assert_equal 0, body.dig("data", "complaint", "supportsCount")
     end
   end
 

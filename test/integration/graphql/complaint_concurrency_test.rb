@@ -20,8 +20,7 @@ class GraphqlComplaintConcurrencyTest < ActionDispatch::IntegrationTest
 
     # The main thread keeps one connection; each worker thread needs its own.
     @workers = [ ActiveRecord::Base.connection_pool.size - 1, 1 ].max
-    # The author already supports it, so this is a no-op that loads constants
-    # before the threads start.
+    # The rejected self-support loads constants before the threads start.
     support_via_graphql(@author)
   end
 
@@ -107,7 +106,7 @@ class GraphqlComplaintConcurrencyTest < ActionDispatch::IntegrationTest
 
     assert_equal RESIDENTS, outcomes.size
     assert_all_succeeded outcomes
-    assert_consistent([ @author ] + @residents)
+    assert_consistent(@residents)
   end
 
   test "one resident retrying many times at the same time is counted once" do
@@ -115,23 +114,30 @@ class GraphqlComplaintConcurrencyTest < ActionDispatch::IntegrationTest
 
     assert_equal RESIDENTS * 2, outcomes.size
     assert_all_succeeded outcomes
-    assert_consistent([ @author, @residents.first ])
+    assert_consistent([ @residents.first ])
   end
 
-  test "repeated and distinct supports mixed together stay consistent" do
+  test "repeated, distinct and rejected supports mixed together stay consistent" do
     supporters = @residents.first(4)
     outcomes = run_concurrently((supporters * 4).shuffle + [ @author ] * 3)
 
     assert_equal 19, outcomes.size
-    assert_all_succeeded outcomes
-    assert_consistent([ @author ] + supporters)
+    successes, rejections = outcomes.partition { |outcome| outcome.is_a?(Hash) && outcome["errors"].nil? }
+    assert_equal 16, successes.size
+    assert_all_succeeded successes
+    rejections.each do |body|
+      assert_nil body["data"]
+      assert_equal [ "OWN_COMPLAINT" ], error_codes(body)
+    end
+    assert_consistent(supporters)
   end
 
-  # The supporter is the author, who already supports the complaint, so the
-  # call would not write anything. It can only block if support! itself takes
+  # Repeating a support writes nothing. It can only block if support! itself takes
   # the row lock; a write-time wait (foreign key or counter update) would not
   # make this test pass without the lock.
   test "support! takes the lock on the complaint row before deciding anything" do
+    resident = @residents.first
+    Complaint.support!(complaint_id: @complaint.id, by: resident)
     holding = Thread::Queue.new
     release = Thread::Queue.new
     holder = Thread.new do
@@ -147,7 +153,7 @@ class GraphqlComplaintConcurrencyTest < ActionDispatch::IntegrationTest
 
     supporter = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do
-        Complaint.support!(complaint_id: @complaint.id, by: @author)
+        Complaint.support!(complaint_id: @complaint.id, by: resident)
       end
     end
 
@@ -157,7 +163,7 @@ class GraphqlComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     release << true
     assert supporter.join(WAIT_SECONDS), "support! did not resume after the lock was released"
     assert holder.join(WAIT_SECONDS)
-    assert_consistent([ @author ])
+    assert_consistent([ resident ])
   ensure
     release&.close
     [ holder, supporter ].compact.each { |thread| thread.kill unless thread.join(1) }
@@ -167,6 +173,6 @@ class GraphqlComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     error = assert_raises(RuntimeError) { Complaint.send(:add_support_from!, @complaint, @residents.first) }
 
     assert_match(/inside a transaction/, error.message)
-    assert_consistent([ @author ])
+    assert_consistent([])
   end
 end

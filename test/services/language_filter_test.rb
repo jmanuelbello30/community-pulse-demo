@@ -69,7 +69,7 @@ class LanguageFilterTest < ActiveSupport::TestCase
     terms = LanguageFilter.load_terms(LanguageFilter::PATH)
     filter = LanguageFilter.default
 
-    assert_equal 35, terms.size
+    assert_equal 40, terms.size
     assert_equal terms.uniq, terms
     terms.each do |term|
       assert_kind_of String, term
@@ -79,7 +79,7 @@ class LanguageFilterTest < ActiveSupport::TestCase
   end
 
   test "the shipped list leaves out ambiguous everyday words" do
-    %w[perra basura maldito retrasado inútil asqueroso weón pendejo concha cabrón zorra cerdo mierda tonto].each do |word|
+    %w[perra basura maldito retrasado inútil inútiles asqueroso weón pendejo concha cabrón zorra cerdo tonto].each do |word|
       assert_nil LanguageFilter.default.check(title: "Reclamo sobre #{word}", description: "#{word} #{word}"), word
     end
   end

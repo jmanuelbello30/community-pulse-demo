@@ -75,7 +75,7 @@ class GraphqlAssemblyReportTest < ActionDispatch::IntegrationTest
     assert_equal "Stuck elevator", entry["title"]
     assert_equal "Elevators", entry.dig("category", "name")
     assert_equal "IN_PROGRESS", entry["status"]
-    assert_equal 2, entry["affectedCount"]
+    assert_equal 1, entry["affectedCount"]
     assert_equal [ "affectedCount", "anonymous", "category", "createdAt", "id", "status", "title" ], entry.keys.sort
   end
 
@@ -90,7 +90,7 @@ class GraphqlAssemblyReportTest < ActionDispatch::IntegrationTest
     assert_equal 10, default.size
     assert_equal high.id.to_s, default.first["id"]
     assert_equal 2, limited.size
-    assert_equal [ 2, 1 ], limited.map { |row| row["affectedCount"] }
+    assert_equal [ 1, 0 ], limited.map { |row| row["affectedCount"] }
     assert_not_equal low.id.to_s, limited.first["id"]
     [ 0, 51 ].each do |limit|
       assert_equal [ "VALIDATION_ERROR" ], error_codes(report(@admin, **WINDOW, topLimit: limit))

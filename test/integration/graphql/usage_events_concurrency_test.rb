@@ -27,7 +27,7 @@ class GraphqlUsageEventsConcurrencyTest < ActionDispatch::IntegrationTest
     post_as(@residents.first, GraphqlHelpers::SUPPORT_COMPLAINT_MUTATION, { complaintId: @target.id.to_s })
     ComplaintSupport.where(user_id: @residents.first.id).delete_all
     UsageEvent.where(user_id: @residents.first.id).delete_all
-    Complaint.where(id: @target.id).update_all(supports_count: 1)
+    Complaint.where(id: @target.id).update_all(supports_count: 0)
   end
 
   teardown do
@@ -129,7 +129,7 @@ class GraphqlUsageEventsConcurrencyTest < ActionDispatch::IntegrationTest
     bodies.each { |body| assert_nil body["errors"], body["errors"].inspect }
     assert_equal RACERS, event_count(UsageEvent::COMPLAINT_SUPPORTED)
     assert_equal RACERS, committed { ComplaintSupport.where(user_id: @residents.map(&:id)).count }
-    assert_equal 1 + RACERS, committed { Complaint.find(@target.id).supports_count }
+    assert_equal RACERS, committed { Complaint.find(@target.id).supports_count }
     assert_equal @residents.map(&:id).sort, committed { UsageEvent.where(event_type: UsageEvent::COMPLAINT_SUPPORTED).pluck(:user_id).sort }
   end
 
@@ -139,7 +139,7 @@ class GraphqlUsageEventsConcurrencyTest < ActionDispatch::IntegrationTest
     bodies.each { |body| assert_nil body["errors"], body["errors"].inspect }
     assert_equal 1, event_count(UsageEvent::COMPLAINT_SUPPORTED)
     assert_equal 1, committed { ComplaintSupport.where(user_id: @residents.first.id).count }
-    assert_equal 2, committed { Complaint.find(@target.id).supports_count }
+    assert_equal 1, committed { Complaint.find(@target.id).supports_count }
   end
 
   test "supports racing a hide keep one event per support that was really stored" do
@@ -156,7 +156,7 @@ class GraphqlUsageEventsConcurrencyTest < ActionDispatch::IntegrationTest
     assert_equal succeeded, stored
     assert_equal stored, event_count(UsageEvent::COMPLAINT_SUPPORTED)
     assert_equal 0, event_count(UsageEvent::COMPLAINT_SUPPORTED, [ @admin.id ])
-    assert_equal 1 + stored, committed { Complaint.find(@target.id).supports_count }
+    assert_equal stored, committed { Complaint.find(@target.id).supports_count }
   end
 
   test "concurrent status changes record no events" do
@@ -178,7 +178,7 @@ class GraphqlUsageEventsConcurrencyTest < ActionDispatch::IntegrationTest
     assert_equal Complaint::DAILY_LIMIT, created
     assert_equal created, event_count(UsageEvent::COMPLAINT_CREATED, [ @author.id ])
     assert_equal created, committed { Complaint.where(user_id: @author.id).count }
-    assert_equal 0, event_count(UsageEvent::COMPLAINT_SUPPORTED, [ @author.id ]), "the first support is not an event"
+    assert_equal 0, event_count(UsageEvent::COMPLAINT_SUPPORTED, [ @author.id ]), "publishing does not create supports"
   end
 
   test "a support that waits for the complaint lock across midnight records the day it really ran" do

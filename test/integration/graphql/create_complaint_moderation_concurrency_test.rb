@@ -71,9 +71,7 @@ class GraphqlCreateComplaintModerationConcurrencyTest < ActionDispatch::Integrat
 
   def existing_today(user, count)
     count.times do |index|
-      complaint = create_complaint(user: user, category: @category, title: "Existing #{index}")
-      ComplaintSupport.create!(complaint: complaint, user: user)
-      Complaint.update_counters(complaint.id, supports_count: 1)
+      create_complaint(user: user, category: @category, title: "Existing #{index}")
     end
   end
 
@@ -96,7 +94,7 @@ class GraphqlCreateComplaintModerationConcurrencyTest < ActionDispatch::Integrat
 
     assert_equal [ nil, "DAILY_LIMIT_REACHED" ], bodies.map { |body| body["errors"]&.first&.dig("extensions", "code") }.sort_by(&:to_s)
     assert_equal 3, committed { Complaint.where(user_id: @author.id).count }
-    assert_equal 3, committed { ComplaintSupport.where(user_id: @author.id).count }
+    assert_equal 0, committed { ComplaintSupport.where(user_id: @author.id).count }
   end
 
   test "many concurrent requests never exceed the limit" do
@@ -144,8 +142,7 @@ class GraphqlCreateComplaintModerationConcurrencyTest < ActionDispatch::Integrat
     travel_to day_one
     existing_today_at = zone.local(2026, 6, 10, 22, 59)
     Complaint::DAILY_LIMIT.times do |index|
-      complaint = create_complaint(user: @author, category: @category, title: "Day one #{index}", created_at: existing_today_at)
-      ComplaintSupport.create!(complaint: complaint, user: @author)
+      create_complaint(user: @author, category: @category, title: "Day one #{index}", created_at: existing_today_at)
     end
 
     holder_has_lock = Thread::Queue.new

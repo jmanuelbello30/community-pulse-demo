@@ -1,12 +1,12 @@
 require "test_helper"
 require_relative "../../support/admin_complaint_setup"
 
-# Supports, hides and status changes of one complaint compete for the same row
+# Supports, reports, hides and status changes of one complaint compete for the same row
 # lock. Real concurrency needs committed rows and one connection per thread, so
 # this class opts out of the per-test transaction and removes what it creates.
 # Every wait is bounded and a stuck thread fails the test instead of hanging it.
 #
-# The two ordering tests do not rely on timing: one thread keeps the row lock
+# The ordering tests use one thread to keep the row lock
 # inside an open transaction, the other request must block until it commits.
 class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
   include AdminComplaintSetup
@@ -22,8 +22,6 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     @racers.each { |user| @tokens[user.id] = issue_session(user).last }
     @complaint = open_complaint(title: "Contended complaint")
     @workers = [ ActiveRecord::Base.connection_pool.size - 1, 1 ].max
-    # Loads constants before the threads start.
-    Complaint.support!(complaint_id: @complaint.id, by: @resident)
   end
 
   teardown do
@@ -31,6 +29,7 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     users = User.where(building_id: [ @building.id, @other_building.id ])
     StatusChange.where(complaint_id: complaint_ids).delete_all
     ComplaintSupport.where(complaint_id: complaint_ids).delete_all
+    ComplaintFlag.where(complaint_id: complaint_ids).delete_all
     Complaint.where(id: complaint_ids).delete_all
     UsageEvent.where(user_id: users.select(:id)).delete_all
     AuthToken.where(user_id: users.select(:id)).delete_all
@@ -126,6 +125,101 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     committed { ComplaintSupport.where(complaint_id: @complaint.id).pluck(:user_id).sort }
   end
 
+  def request_waiting_on_lock(*request, commit:)
+    backend = Thread::Queue.new
+    worker = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        backend << connection.select_value("SELECT pg_backend_pid()")
+        post_as(*request, open_session)
+      end
+    end
+    pid = backend.pop(timeout: WAIT_SECONDS)
+    assert pid, "the waiting request did not get a connection"
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + WAIT_SECONDS
+    loop do
+      blocked = committed { Complaint.lease_connection.select_value("SELECT cardinality(pg_blocking_pids(#{pid.to_i})) > 0") }
+      break if blocked
+
+      flunk "the request did not wait for the complaint lock" if !worker.alive? || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      sleep 0.01
+    end
+    commit.call
+    join_all([ worker ])
+    worker.value
+  ensure
+    worker&.kill if worker&.alive?
+  end
+
+  test "a pending report that commits first rejects the waiting support" do
+    hold_lock(-> { Complaint.report!(complaint_id: @complaint.id, reason: :misuse, by: @supporter) }) do |commit|
+      body = request_waiting_on_lock(*support_request(@supporter), commit: commit)
+      assert_nil body["data"]
+      assert_equal [ "PENDING_OWN_REPORT" ], error_codes(body)
+    end
+
+    assert_equal 0, committed_complaint.supports_count
+    assert_empty committed_supporter_ids
+    assert_equal [ @supporter.id ], committed { @complaint.complaint_flags.pending.pluck(:reporter_id) }
+    assert_equal 0, committed { UsageEvent.where(user_id: @supporter.id, event_type: UsageEvent::COMPLAINT_SUPPORTED).count }
+  end
+
+  test "a support that commits first is kept when the waiting report is filed" do
+    hold_lock(-> { Complaint.support!(complaint_id: @complaint.id, by: @supporter) }) do |commit|
+      body = request_waiting_on_lock(@supporter, GraphqlHelpers::REPORT_COMPLAINT_MUTATION,
+        { complaintId: @complaint.id.to_s, reason: "MISUSE" }, commit: commit)
+      assert_nil body["errors"], body.inspect
+      node = body.dig("data", "reportComplaint", "complaint")
+      assert_equal [ 1, true, true ], node.values_at("supportsCount", "viewerHasSupported", "viewerHasPendingReport")
+    end
+
+    assert_equal 1, committed_complaint.supports_count
+    assert_equal [ @supporter.id ], committed_supporter_ids
+    assert_equal [ @supporter.id ], committed { @complaint.complaint_flags.pending.pluck(:reporter_id) }
+    assert_equal 1, committed { UsageEvent.where(user_id: @supporter.id, event_type: UsageEvent::COMPLAINT_SUPPORTED).count }
+  end
+
+  test "parallel report retries create one row and parallel reviews decide it once" do
+    requests = %w[MISUSE INAPPROPRIATE_LANGUAGE].map do |reason|
+      [ @supporter, GraphqlHelpers::REPORT_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s, reason: reason } ]
+    end
+    run_concurrently(requests).each do |body|
+      raise body if body.is_a?(Exception)
+
+      assert_nil body["errors"], body.inspect
+      assert_equal true, body.dig("data", "reportComplaint", "complaint", "viewerHasReported")
+    end
+    flag = committed { @complaint.complaint_flags.sole }
+
+    reviews = [ @admin, @admin_two ].map do |admin|
+      [ admin, GraphqlHelpers::RESOLVE_COMPLAINT_REPORT_MUTATION, { reportId: flag.id.to_s, decision: "UPHOLD_AND_HIDE" } ]
+    end
+    bodies = run_concurrently(reviews)
+    bodies.each { |body| raise body if body.is_a?(Exception) }
+    success = bodies.select { |body| body["data"] }.sole
+    conflict = bodies.select { |body| body["errors"] }.sole
+    assert_equal [ "REPORT_ALREADY_RESOLVED" ], error_codes(conflict)
+    assert_equal "UPHELD", success.dig("data", "resolveComplaintReport", "report", "status")
+    assert_equal true, success.dig("data", "resolveComplaintReport", "complaint", "hidden")
+    assert_equal committed { flag.reload.reviewer_id }, committed_complaint.hidden_by_id
+  end
+
+  test "a waiting report cannot create a row after a hide commits" do
+    hold_lock(-> { Complaint.hide!(complaint_id: @complaint.id, reason: "Hidden first", by: @admin) }) do |commit|
+      reporter = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          post_as(@supporter, GraphqlHelpers::REPORT_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s, reason: "MISUSE" }, open_session)
+        end
+      end
+      assert_nil reporter.join(1), "the report must wait for the complaint lock"
+      commit.call
+      join_all([ reporter ])
+      body = reporter.value
+      assert_nil body["data"]
+      assert_equal [ "NOT_FOUND" ], error_codes(body)
+    end
+    assert_empty committed { @complaint.complaint_flags.to_a }
+  end
+
   test "a support that completes first is kept when the hide waits for it" do
     hold_lock(-> { Complaint.support!(complaint_id: @complaint.id, by: @supporter) }) do |commit|
       hider = Thread.new { ActiveRecord::Base.connection_pool.with_connection { post_as(@admin, GraphqlHelpers::HIDE_COMPLAINT_MUTATION, { complaintId: @complaint.id.to_s, reason: "After the support" }, open_session) } }
@@ -136,12 +230,12 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
 
       assert_nil body["errors"], body["errors"].inspect
       assert_equal true, body.dig("data", "hideComplaint", "complaint", "hidden")
-      assert_equal 2, body.dig("data", "hideComplaint", "complaint", "supportsCount")
+      assert_equal 1, body.dig("data", "hideComplaint", "complaint", "supportsCount")
     end
 
     complaint = committed_complaint
-    assert_equal [ @resident.id, @supporter.id ].sort, committed_supporter_ids
-    assert_equal 2, complaint.supports_count
+    assert_equal [ @supporter.id ], committed_supporter_ids
+    assert_equal 1, complaint.supports_count
     assert_not_nil complaint.hidden_at
     assert_equal "After the support", complaint.hidden_reason
   end
@@ -159,8 +253,8 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     end
 
     complaint = committed_complaint
-    assert_equal [ @resident.id ], committed_supporter_ids
-    assert_equal 1, complaint.supports_count, "the rejected support did not move the counter"
+    assert_empty committed_supporter_ids
+    assert_equal 0, complaint.supports_count, "the rejected support did not move the counter"
     assert_equal "Hidden first", complaint.hidden_reason
   end
 
@@ -182,7 +276,7 @@ class GraphqlAdminComplaintConcurrencyTest < ActionDispatch::IntegrationTest
     supporter_ids = committed_supporter_ids
     assert_not_nil complaint.hidden_at
     assert_equal supporter_ids.size, complaint.supports_count
-    assert_equal ([ @resident.id ] + succeeded).sort, supporter_ids
+    assert_equal succeeded.sort, supporter_ids
     assert_equal RACERS, succeeded.size + rejected.size
   end
 

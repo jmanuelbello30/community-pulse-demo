@@ -39,7 +39,7 @@ class GraphqlAdminComplaintMetricsTest < ActionDispatch::IntegrationTest
 
   test "hiding removes the complaint from lists, statistics, rankings and the report" do
     assert_equal 2, stats["totalComplaints"]
-    assert_equal 3, stats["supportsSum"]
+    assert_equal 1, stats["supportsSum"]
     assert_equal [ @target.id, @keep.id ], stats["topComplaints"].map { |row| row["id"].to_i }
 
     hide(@target)
@@ -47,7 +47,7 @@ class GraphqlAdminComplaintMetricsTest < ActionDispatch::IntegrationTest
     assert_equal [ @keep.id ], public_list_ids
     figures = stats
     assert_equal 1, figures["totalComplaints"]
-    assert_equal 1, figures["supportsSum"]
+    assert_equal 0, figures["supportsSum"]
     assert_equal [ @keep.id ], figures["topComplaints"].map { |row| row["id"].to_i }
     assert_equal 0, by_category(figures, "byCategory").fetch(@other_category.id)
     assert_equal 1, by_status(figures, "byStatus").fetch("NEW")
@@ -67,7 +67,7 @@ class GraphqlAdminComplaintMetricsTest < ActionDispatch::IntegrationTest
     assert_equal [ @target.id, @keep.id ], public_list_ids
     figures = stats
     assert_equal 2, figures["totalComplaints"]
-    assert_equal 3, figures["supportsSum"]
+    assert_equal 1, figures["supportsSum"]
     assert_equal [ @target.id, @keep.id ], figures["topComplaints"].map { |row| row["id"].to_i }
     assert_equal 1, by_category(figures, "byCategory").fetch(@other_category.id)
     assert_equal 2, report["totalComplaints"]

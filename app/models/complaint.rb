@@ -11,6 +11,7 @@ class Complaint < ApplicationRecord
 
   # Complaints are hidden, never deleted, so their history blocks deletion.
   has_many :complaint_supports, dependent: :restrict_with_error
+  has_many :complaint_flags, dependent: :restrict_with_error
   has_many :status_changes, dependent: :restrict_with_error
 
   # The prefix avoids clashing with Rails methods such as Complaint.new.
@@ -31,6 +32,9 @@ class Complaint < ApplicationRecord
 
   # Raised by the public write methods when the acting user is not a resident.
   class ResidentRequiredError < StandardError; end
+
+  class OwnComplaintError < StandardError; end
+  class PendingOwnReportError < StandardError; end
 
   # Raised by open_for! when the author already created DAILY_LIMIT complaints
   # today. +resets_at+ is the start of the next day in America/Santiago.
@@ -88,10 +92,19 @@ class Complaint < ApplicationRecord
   scope :visible, -> { where(hidden_at: nil) }
   scope :visible_in, ->(building_id) { visible.where(building_id: building_id) }
   scope :newest_first, -> { order(created_at: :desc, id: :desc) }
+  scope :matching_search, ->(text) do
+    # PostgreSQL text cannot contain NUL; treat it like a word separator.
+    text = text&.tr("\0", " ")
+    where(Arel.sql("complaints.search_vector @@ plainto_tsquery('pg_catalog.spanish', ?)", text)) if text.present?
+  end
 
   # Administrative views also reach hidden complaints, always inside one community.
   scope :in_community, ->(building_id) { where(building_id: building_id) }
   scope :hidden, -> { where.not(hidden_at: nil) }
+  scope :with_pending_reports, ->(pending) do
+    ids = ComplaintFlag.pending.select(:complaint_id)
+    pending ? where(id: ids) : where.not(id: ids)
+  end
   scope :with_visibility, lambda { |visibility|
     case visibility.to_s
     when "visible" then visible
@@ -103,12 +116,11 @@ class Complaint < ApplicationRecord
   # supports_count is maintained explicitly, never by callbacks: the demo seeds
   # write supports (ComplaintSupport.create!) and the counter themselves, and a
   # callback would count them twice. Therefore every application write of a
-  # support MUST go through open_for! or support! so complaint_supports and
+  # support MUST go through support! so complaint_supports and
   # supports_count change together, inside one transaction.
   class << self
-    # Creates a complaint for +author+ and the author's first support in a
-    # single transaction. The community comes from the author, the status is
-    # new and supports_count ends at 1. Any failure rolls everything back.
+    # Creates a complaint for +author+. The community comes from the author,
+    # the status is new and supports_count starts at zero.
     #
     # Order: resident role, text validity (no SQL), then one transaction that
     # locks the author, reads the time once after the lock, checks for an active
@@ -126,7 +138,7 @@ class Complaint < ApplicationRecord
     #
     # Lock order of the whole model, never reversed: 1) the user row
     # (FOR NO KEY UPDATE), 2) the complaint row (FOR UPDATE). open_for! takes
-    # only 1, the administrative writes only 2, support! takes 1 then 2.
+    # only 1, the report and administrative writes only 2, support! takes 1 then 2.
     def open_for!(author:, category:, title:, description:, anonymous: false)
       require_resident!(author)
 
@@ -155,9 +167,8 @@ class Complaint < ApplicationRecord
 
         complaint.created_at = complaint.updated_at = now
         complaint.save!
-        add_support_from!(complaint, author)
         UsageEvent.record!(UsageEvent::COMPLAINT_CREATED, user: author, at: now)
-        complaint.reload
+        complaint
       end
       raise LanguageRejectedError.new(rejection.fields, sanction_ends_at: sanction&.effective_ends_at) if rejection
 
@@ -174,9 +185,11 @@ class Complaint < ApplicationRecord
     # the complaint lock (see open_for!), and reads the time once, after both
     # locks, for the sanction check and for the UsageEvent. A new support
     # records complaint_supported in the same transaction; repeating one
-    # records nothing.
+    # records nothing. A resident's own pending report blocks only a new
+    # support (PendingOwnReportError), checked under the shared complaint lock.
     # Raises ActiveRecord::RecordNotFound when the complaint does not exist, is
-    # hidden or belongs to another community. +complaint_id+ must be an Integer.
+    # hidden or belongs to another community, or OwnComplaintError if the
+    # visible complaint belongs to the acting resident. +complaint_id+ must be an Integer.
     def support!(complaint_id:, by:)
       require_resident!(by)
       raise ActiveRecord::RecordNotFound, "Couldn't find Complaint" unless complaint_id.is_a?(Integer)
@@ -187,10 +200,55 @@ class Complaint < ApplicationRecord
         now = Time.current.floor(6)
         UserSanction.ensure_not_sanctioned!(by, now)
         raise ActiveRecord::RecordNotFound, "Couldn't find Complaint" if complaint.nil?
+        raise OwnComplaintError, "Authors cannot support their own complaints" if complaint.user_id == by.id
 
         UsageEvent.record!(UsageEvent::COMPLAINT_SUPPORTED, user: by, at: now) if add_support_from!(complaint, by)
         complaint.reload
       end
+    end
+
+    def report!(complaint_id:, reason:, by:)
+      require_resident!(by)
+      raise ActiveRecord::RecordNotFound unless complaint_id.is_a?(Integer)
+
+      transaction(requires_new: true) do
+        complaint = visible_in(by.building_id).lock.find(complaint_id)
+        raise OwnComplaintError, "Authors cannot report their own complaints" if complaint.user_id == by.id
+
+        ComplaintFlag.without_sql_logging do
+          complaint.complaint_flags.find_or_create_by!(reporter: by) { |flag| flag.reason = reason }
+        end
+        complaint
+      end
+    rescue ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid => e
+      raise_flag_persistence_error(e)
+    end
+
+    ReportResolution = Data.define(:report, :complaint)
+
+    def resolve_report!(report_id:, decision:, by:)
+      require_admin!(by)
+      raise ActiveRecord::RecordNotFound unless report_id.is_a?(Integer)
+
+      status = ComplaintFlag::DECISIONS.fetch(decision.to_sym)
+      transaction(requires_new: true) do
+        # Find the complaint through the community before locking it. All report
+        # writes take the complaint lock first, then read or modify the flag.
+        complaint_id = in_community(by.building_id).joins(:complaint_flags)
+          .where(complaint_flags: { id: report_id }).pick(:id)
+        complaint = lock_in_community!(complaint_id, by)
+        report = complaint.complaint_flags.find(report_id)
+        raise ComplaintFlag::AlreadyResolvedError unless report.pending?
+
+        now = Time.current.floor(6)
+        hide_locked!(complaint, reason: "Denuncia de residente confirmada.", by: by, at: now) if status == :upheld
+        ComplaintFlag.without_sql_logging do
+          report.update!(status: status, reviewer: by, resolved_at: now)
+        end
+        ReportResolution.new(report: report, complaint: complaint)
+      end
+    rescue ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid => e
+      raise_flag_persistence_error(e)
     end
 
     # Changes the status of a complaint of the admin's community, hidden or not.
@@ -236,12 +294,7 @@ class Complaint < ApplicationRecord
 
       transaction do
         complaint = lock_in_community!(complaint_id, by)
-        reason = normalize_hidden_reason(reason)
-        next complaint if complaint.hidden_at.present?
-
-        # The reason is free text: its UPDATE must not reach the SQL log.
-        without_sql_logging { complaint.update!(hidden_at: Time.current, hidden_by: by, hidden_reason: reason) }
-        complaint
+        hide_locked!(complaint, reason: reason, by: by, at: Time.current)
       end
     end
 
@@ -260,6 +313,21 @@ class Complaint < ApplicationRecord
     end
 
     private
+
+    def hide_locked!(complaint, reason:, by:, at:)
+      reason = normalize_hidden_reason(reason)
+      return complaint if complaint.hidden_at.present?
+
+      # The reason is free text: its UPDATE must not reach the SQL log.
+      without_sql_logging { complaint.update!(hidden_at: at, hidden_by: by, hidden_reason: reason) }
+      complaint
+    end
+
+    def raise_flag_persistence_error(error)
+      # A failed SQL statement can include the row, including private IDs.
+      logger&.error("Complaint report write failed (#{error.class.name})")
+      raise ComplaintFlag::PersistenceError, "Could not save complaint report", cause: nil
+    end
 
     # Counts every complaint the author created today, hidden or resolved ones
     # included. The day is a calendar day in America/Santiago taken from the
@@ -302,15 +370,19 @@ class Complaint < ApplicationRecord
     end
 
     def require_resident!(user)
-      raise ResidentRequiredError, "Only residents can create or support complaints" unless user&.resident?
+      raise ResidentRequiredError, "Only residents can create, support or report complaints" unless user&.resident?
     end
 
-    # Must run inside the transaction of open_for! or support!. For an existing
-    # complaint that transaction also holds the row lock taken by support!.
+    # Must run inside the transaction of support!, with the complaint row locked.
     # Returns true when it added the support and false when it already existed.
     def add_support_from!(complaint, user)
       raise "add_support_from! must run inside a transaction" unless lease_connection.transaction_open?
       return false if ComplaintSupport.exists?(complaint_id: complaint.id, user_id: user.id)
+
+      pending_own_report = ComplaintFlag.without_sql_logging do
+        ComplaintFlag.uncached { complaint.complaint_flags.pending.exists?(reporter_id: user.id) }
+      end
+      raise PendingOwnReportError if pending_own_report
 
       ComplaintSupport.create!(complaint: complaint, user: user)
       update_counters(complaint.id, supports_count: 1)

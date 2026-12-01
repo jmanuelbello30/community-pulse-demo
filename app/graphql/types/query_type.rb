@@ -24,18 +24,29 @@ module Types
       Category.order(:name, :id)
     end
 
-    field :complaints, Types::ComplaintType.connection_type, null: false,
+    field :complaints, Types::ComplaintConnectionType, null: false,
       default_page_size: PAGE_SIZE, max_page_size: MAX_PAGE_SIZE,
+      extras: [ :argument_details ],
       description: "Visible complaints of the user's community, newest first." do
       argument :category_id, ID, required: false, description: "Only complaints of this category."
       argument :status, Types::ComplaintStatusEnum, required: false, description: "Only complaints in this status."
+      argument :search, String, required: false, description: "Spanish full-text search in title and description. Blank text adds no filter."
+      argument :page, Integer, required: false, description: "One-based page number using first. Cannot be combined with after, before, or last."
     end
 
-    def complaints(category_id: nil, status: nil)
+    def complaints(argument_details:, category_id: nil, status: nil, search: nil, page: nil)
+      if page
+        # The connection extension strips Relay arguments from the resolver keywords.
+        first, after, before, last = argument_details.keyword_arguments.values_at(:first, :after, :before, :last)
+        unless page.positive? && (first.nil? || first.positive?) && [ after, before, last ].all?(&:nil?)
+          raise Errors.invalid_pagination
+        end
+      end
+
       scope = Complaint.visible_in(context[:current_user].building_id).includes(:category, :user)
       scope = scope.where(status: status) if status
       scope = scope.where(category_id: Ids.parse(category_id) || 0) unless category_id.nil?
-      scope.newest_first
+      ComplaintRelationConnection.new(scope.matching_search(search).newest_first, clamp_reverse: true, page: page)
     end
 
     field :complaint, Types::ComplaintType, null: false,
@@ -57,14 +68,14 @@ module Types
       CategorySuggester.call(assist_text(text))
     end
 
-    field :similar_complaints, Types::ComplaintType.connection_type, null: false,
+    field :similar_complaints, Types::ComplaintConnectionType, null: false,
       default_page_size: SIMILAR_PAGE_SIZE, max_page_size: SIMILAR_MAX_PAGE_SIZE,
       description: "Visible complaints of the user's community that share words with the text, most relevant first (at most #{SimilarComplaints::MAX_RESULTS}). Read-only." do
       argument :text, String, required: true, description: "Up to #{AssistText::MAX_LENGTH} characters after stripping."
     end
 
     def similar_complaints(text:)
-      SimilarComplaints.new(user: context[:current_user], text: assist_text(text)).relation
+      ComplaintRelationConnection.new(SimilarComplaints.new(user: context[:current_user], text: assist_text(text)).relation)
     end
 
     field :admin_complaints, Types::AdminComplaintType.connection_type, null: false, admin_only: true,
@@ -74,14 +85,17 @@ module Types
       argument :status, Types::ComplaintStatusEnum, required: false, description: "Only complaints in this status."
       argument :visibility, Types::ComplaintVisibilityEnum, required: false, default_value: "all",
         description: "Defaults to ALL; an explicit null is the same as omitting it."
+      argument :has_pending_reports, Boolean, required: false,
+        description: "True selects complaints with pending reports; false selects complaints without them."
     end
 
-    def admin_complaints(category_id: nil, status: nil, visibility: nil)
+    def admin_complaints(category_id: nil, status: nil, visibility: nil, has_pending_reports: nil)
       scope = Complaint.in_community(context[:current_user].building_id)
                        .with_visibility(visibility || "all")
                        .includes(:category, :user, :hidden_by)
       scope = scope.where(status: status) if status
       scope = scope.where(category_id: Ids.parse(category_id) || 0) unless category_id.nil?
+      scope = scope.with_pending_reports(has_pending_reports) unless has_pending_reports.nil?
       scope.newest_first
     end
 

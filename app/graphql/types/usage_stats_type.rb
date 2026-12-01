@@ -9,7 +9,7 @@ module Types
     field :publications, Integer, null: false,
       description: "Complaints published in the period, hidden ones included (complaint_created events)."
     field :new_supports, Integer, null: false,
-      description: "Supports added to existing complaints, the author's first support excluded (complaint_supported events)."
+      description: "New supports from residents other than the authors (complaint_supported events)."
     field :participating_residents, Integer, null: false,
       description: "Distinct residents who published or newly supported in the period. Not a count of readers."
     field :weekly, [ Types::UsageWeeklyType ], null: false,

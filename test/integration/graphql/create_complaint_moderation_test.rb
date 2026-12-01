@@ -115,7 +115,7 @@ class GraphqlCreateComplaintModerationTest < ActionDispatch::IntegrationTest
 
       assert_nil body["errors"]
       payload = body.dig("data", "createComplaint", "complaint")
-      assert_equal 1, payload["supportsCount"]
+      assert_equal 0, payload["supportsCount"]
       assert_equal "NEW", payload["status"]
     end
     assert_equal 0, ModerationIncident.count

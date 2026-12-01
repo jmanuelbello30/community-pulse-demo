@@ -14,10 +14,15 @@ module Types
     field :anonymous, Boolean, null: false
     field :created_at, GraphQL::Types::ISO8601DateTime, null: false
     field :affected_count, Integer, null: false,
-      description: "Unique supporters of this complaint, its author included (supports_count)."
+      description: "Unique supporters of this complaint, excluding its author (supports_count)."
+    field :has_pending_reports, Boolean, null: false
 
     def affected_count
       object.supports_count
+    end
+
+    def has_pending_reports
+      dataloader.with(Sources::ComplaintReportPresence).load(object.id)
     end
   end
 end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_17_150001) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_26_060000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -38,6 +38,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_17_150001) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["slug"], name: "index_categories_on_slug", unique: true
+  end
+
+  create_table "complaint_flags", force: :cascade do |t|
+    t.bigint "complaint_id", null: false
+    t.bigint "reporter_id", null: false
+    t.bigint "reviewer_id"
+    t.integer "reason", null: false
+    t.integer "status", default: 0, null: false
+    t.datetime "resolved_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["complaint_id", "reporter_id"], name: "index_complaint_flags_on_complaint_id_and_reporter_id", unique: true
+    t.index ["complaint_id"], name: "index_complaint_flags_pending", where: "(status = 0)"
+    t.index ["reporter_id"], name: "index_complaint_flags_on_reporter_id"
+    t.index ["reviewer_id"], name: "index_complaint_flags_on_reviewer_id"
+    t.check_constraint "reason = ANY (ARRAY[0, 1])", name: "complaint_flags_reason_check"
+    t.check_constraint "status = 0 AND reviewer_id IS NULL AND resolved_at IS NULL OR (status = ANY (ARRAY[1, 2])) AND reviewer_id IS NOT NULL AND resolved_at IS NOT NULL", name: "complaint_flags_resolution_check"
   end
 
   create_table "complaint_supports", force: :cascade do |t|
@@ -148,6 +165,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_17_150001) do
   end
 
   add_foreign_key "auth_tokens", "users"
+  add_foreign_key "complaint_flags", "complaints"
+  add_foreign_key "complaint_flags", "users", column: "reporter_id"
+  add_foreign_key "complaint_flags", "users", column: "reviewer_id"
   add_foreign_key "complaint_supports", "complaints"
   add_foreign_key "complaint_supports", "users"
   add_foreign_key "complaints", "buildings"
