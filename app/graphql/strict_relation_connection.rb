@@ -16,8 +16,9 @@ class StrictRelationConnection < GraphQL::Pagination::ActiveRecordRelationConnec
     super
   end
 
-  def offset_from_cursor(cursor)
-    super
+  def offset_from_cursor(cursor, allow_zero: false)
+    # Keep the application's one-based cursor contract, including for `after`.
+    super(cursor, allow_zero: false)
   rescue GraphQL::ExecutionError
     raise Errors.invalid_pagination
   end
