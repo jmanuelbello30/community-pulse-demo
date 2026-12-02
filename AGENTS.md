@@ -13,7 +13,7 @@ Community Pulse es un buzón de reclamos y sugerencias para condominios. Los res
 
 ## Stack y alcance
 
-- Ruby 3.4.11 como versión acordada, Rails 8 en modo API, PostgreSQL, `graphql-ruby`, `bcrypt` y Minitest. El frontend vive en `frontend/` con Angular y TypeScript (versiones fijadas en `frontend/package-lock.json`; Node 24 de Linux vía `mise`). Comprueba las versiones reales del repositorio antes de proponer cambios de entorno.
+- Ruby 3.4.13 como versión acordada, Rails 8 en modo API, PostgreSQL, `graphql-ruby`, `bcrypt` y Minitest. El frontend vive en `frontend/` con Angular y TypeScript (versiones fijadas en `frontend/package-lock.json`; Node 24 de Linux vía `mise`). Comprueba las versiones reales del repositorio antes de proponer cambios de entorno.
 - Invoca la skill `rails-minitest` para cambios en Rails, PostgreSQL y GraphQL. Conserva las verificaciones configuradas en GitHub Actions.
 - Invoca la skill `angular-frontend` para cambios en `frontend/`.
 - Mantén el stack acordado. Para sumar dependencias o cambiar versiones, explica la necesidad en el plan. Las llamadas a APIs de IA, RSpec, `rswag` y `graphiql-rails` quedan fuera del alcance. OpenCode se usa como herramienta de desarrollo.

@@ -15,7 +15,7 @@ Community Pulse es un **MVP de gestión de reclamos y sugerencias para condomini
 
 La guía se verificó en Linux. Si usas Windows, ejecuta los comandos en la terminal de Ubuntu en WSL, con Ruby y Node instalados allí, no en Windows.
 
-- **Ruby 3.4.11** ([`.ruby-version`](.ruby-version)) y **Bundler 4.0.22** ([`Gemfile.lock`](Gemfile.lock)). Si falta esa versión de Bundler, instálala con `gem install bundler -v 4.0.22` después de activar Ruby.
+- **Ruby 3.4.13** ([`.ruby-version`](.ruby-version)) y **Bundler 4.0.22** ([`Gemfile.lock`](Gemfile.lock)). Si falta esa versión de Bundler, instálala con `gem install bundler -v 4.0.22` después de activar Ruby.
 - **Node.js 24** y **npm 11.19.1**. Si usas `mise`, ejecuta `mise install` desde `frontend/` para preparar Node. El proyecto no requiere una instalación global de Angular CLI.
 - **PostgreSQL local en ejecución**, con `psql` y un rol con permiso `CREATEDB`; no necesita ser superusuario. La guía se probó con PostgreSQL 18.6. En Ubuntu, instala `libpq-dev` si la gema `pg` necesita compilarse.
 - **Git** para descargar el repositorio.
