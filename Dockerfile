@@ -3,12 +3,24 @@
 
 # This Dockerfile is designed for production, not development. Use with Kamal or build'n'run by hand:
 # docker build -t community_pulse .
-# docker run -d -p 80:80 -e RAILS_MASTER_KEY=<value from config/master.key> --name community_pulse community_pulse
+# docker run -d -p 80:80 --env-file /path/outside/the/repository/runtime.env --name community_pulse community_pulse
 
 # For a containerized dev environment, see Dev Containers: https://guides.rubyonrails.org/getting_started_with_devcontainer.html
 
 # Make sure RUBY_VERSION matches the Ruby version in .ruby-version
 ARG RUBY_VERSION=3.4.13
+
+FROM docker.io/library/node:24-bookworm-slim AS frontend-build
+WORKDIR /frontend
+
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/angular.json frontend/tsconfig.json frontend/tsconfig.app.json ./
+COPY frontend/public ./public
+COPY frontend/src ./src
+RUN npm run build -- --configuration=production && \
+    mv dist/community-pulse/browser/index.html ./index.html
+
 FROM docker.io/library/ruby:$RUBY_VERSION-slim AS base
 
 # Rails app lives here
@@ -45,15 +57,11 @@ RUN bundle install && \
     bundle exec bootsnap precompile -j 1 --gemfile
 
 # Copy application code
-COPY . .
+COPY --exclude=frontend . .
 
 # Precompile bootsnap code for faster boot times.
 # -j 1 disable parallel compilation to avoid a QEMU bug: https://github.com/rails/bootsnap/issues/495
 RUN bundle exec bootsnap precompile -j 1 app/ lib/
-
-
-
-
 # Final stage for app image
 FROM base
 
@@ -65,10 +73,12 @@ USER 1000:1000
 # Copy built artifacts: gems, application
 COPY --chown=rails:rails --from=build "${BUNDLE_PATH}" "${BUNDLE_PATH}"
 COPY --chown=rails:rails --from=build /rails /rails
+COPY --chown=rails:rails --from=frontend-build /frontend/dist/community-pulse/browser/ ./public/
+COPY --chown=rails:rails --from=frontend-build /frontend/index.html ./spa/index.html
 
-# Entrypoint prepares the database.
+# Render sets SKIP_DB_PREPARE=1 because database preparation is an explicit step.
 ENTRYPOINT ["/rails/bin/docker-entrypoint"]
 
-# Start server via Thruster by default, this can be overwritten at runtime
+# Override THRUSTER_HTTP_PORT at runtime to match the hosting platform's port.
 EXPOSE 80
 CMD ["./bin/thrust", "./bin/rails", "server"]

@@ -1,48 +1,42 @@
-# See https://docs.docker.com/engine/reference/builder/#dockerignore-file for more about ignoring files.
+# Only send application files and Angular build inputs to Docker.
+**
+!Gemfile
+!Gemfile.lock
+!Rakefile
+!config.ru
+!app/
+!bin/
+!config/
+!db/
+!lib/
+!public/
+!vendor/
+!log/.keep
+!storage/.keep
+!tmp/.keep
+!tmp/pids/.keep
+!tmp/storage/.keep
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/angular.json
+!frontend/tsconfig.json
+!frontend/tsconfig.app.json
+!frontend/public/
+!frontend/src/
 
-# Ignore git directory.
-/.git/
-/.gitignore
-
-# Ignore bundler config.
-/.bundle
-
-# Ignore all environment files.
-/.env*
-
-# Ignore all default key files.
-/config/master.key
-/config/credentials/*.key
-
-# Ignore all logfiles and tempfiles.
-/log/*
-/tmp/*
-!/log/.keep
-!/tmp/.keep
-
-# Ignore pidfiles, but keep the directory.
-/tmp/pids/*
-!/tmp/pids/.keep
-
-# Ignore storage (uploaded files in development and any SQLite databases).
-/storage/*
-!/storage/.keep
-/tmp/storage/*
-!/tmp/storage/.keep
-
-# Ignore CI service files.
-/.github
-
-# Ignore Kamal files.
+# Exclude local secrets even within the allowed trees.
+**/.env*
+**/.envrc
+**/.npmrc
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.log
+**/*.dump
+**/*.backup
+**/*.bak
+**/*.sql
+**/*.sql.gz
+**/backups/
 /config/deploy*.yml
-/.kamal
-
-# Ignore development files
-/.devcontainer
-
-# Ignore Docker-related files
-/.dockerignore
-/Dockerfile*
-
-# Frontend sources are not part of the API image
-/frontend

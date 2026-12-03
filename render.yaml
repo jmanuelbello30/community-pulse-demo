@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: community-pulse-demo
+    runtime: docker
+    plan: free
+    repo: https://github.com/jmanuelbello30/community-pulse-demo
+    branch: main
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /up
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: CACHE_DATABASE_URL
+        sync: false
+      - key: QUEUE_DATABASE_URL
+        sync: false
+      - key: CABLE_DATABASE_URL
+        sync: false
+      - key: RAILS_MASTER_KEY
+        sync: false
+      - key: PORT
+        value: "10000"
+      - key: THRUSTER_HTTP_PORT
+        value: "10000"
+      - key: THRUSTER_TARGET_PORT
+        value: "3000"
+      - key: WEB_CONCURRENCY
+        value: "0"
+      - key: RAILS_MAX_THREADS
+        value: "3"
+      - key: SKIP_DB_PREPARE
+        value: "1"

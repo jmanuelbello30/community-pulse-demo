@@ -8,7 +8,9 @@
 /.bundle
 
 # Ignore all environment files.
-/.env*
+.env*
+!/.env.example
+.envrc
 
 # Ignore all logfiles and tempfiles.
 /log/*
@@ -29,7 +31,18 @@
 !/tmp/storage/.keep
 
 # Ignore key files for decrypting credentials and more.
-/config/*.key
+*.key
+*.pem
+*.p12
+*.pfx
+.npmrc
+*.log
+*.dump
+*.backup
+*.bak
+*.sql
+*.sql.gz
+/backups/
 
 
 # Frontend (Angular)
