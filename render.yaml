@@ -3,6 +3,7 @@ services:
     name: community-pulse-demo
     runtime: docker
     plan: free
+    region: ohio
     repo: https://github.com/jmanuelbello30/community-pulse-demo
     branch: main
     autoDeployTrigger: "off"
